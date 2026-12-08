@@ -96,7 +96,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   const [voiceState, setVoiceState] = useState<CoreVoiceState>("idle");
   const [audioLevel, setAudioLevel] = useState(0);
   const [pulseSeq, setPulseSeq] = useState(0);
-  const [apiMode, setApiMode] = useState<"live" | "preview">("preview");
+  const [apiMode, setApiMode] = useState<"live" | "degraded" | "preview">("preview");
   const [ramLabel, setRamLabel] = useState("1.53 GiB");
   const [inputText, setInputText] = useState("");
   const [transcript, setTranscript] = useState("");
@@ -135,7 +135,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         const res = await fetch("/api/core-pulse", { cache: "no-store" });
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
-          mode?: "live" | "preview";
+          mode?: "live" | "degraded" | "preview";
           models?: Array<{ observedRamGib?: number }>;
         };
         if (data.mode) setApiMode(data.mode);
@@ -405,10 +405,26 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         });
         const data = (await res.json()) as {
           reply?: string;
-          mode?: "live" | "preview";
+          error?: string;
+          mode?: "live" | "degraded" | "preview";
         };
         if (data.mode) setApiMode(data.mode);
-        const answer = data.reply || "";
+
+        if (!res.ok || !data.reply) {
+          setStatusNotice(
+            locale === "fr"
+              ? "L'inférence Atlas Infrastructure API est momentanément indisponible."
+              : locale === "en"
+                ? "Atlas Infrastructure API inference is temporarily unavailable."
+                : "A inferência na Atlas Infrastructure API oscilou momentaneamente."
+          );
+          continuousRef.current = false;
+          setContinuousVoice(false);
+          setVoiceState("idle");
+          return;
+        }
+
+        const answer = data.reply;
         setReplyText(answer);
 
         if (answer) {
@@ -607,10 +623,18 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         <span className="text-white/25">·</span>
         <span className="text-cyan-300">ATLAS-OMNI-2B ({ramLabel})</span>
         <span className="text-white/25">·</span>
-        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] tracking-[0.12em] text-zinc-200">
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] tracking-[0.12em] ${
+            apiMode === "degraded"
+              ? "bg-amber-500/20 text-amber-300"
+              : "bg-white/10 text-zinc-200"
+          }`}
+        >
           {apiMode === "live"
             ? dict.hero.liveModeLabel
-            : dict.hero.previewModeLabel}
+            : apiMode === "degraded"
+              ? "API DEGRADED"
+              : dict.hero.previewModeLabel}
         </span>
       </div>
 
