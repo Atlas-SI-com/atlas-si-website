@@ -11,23 +11,9 @@ interface LivingCoreOrbProps {
   onClick?: () => void;
 }
 
-type PieceId = "right" | "left" | "base" | "halo";
+type PieceId = 0 | 1 | 2 | 3; // 0 = right leg (electric blue), 1 = left leg (ice white), 2 = base trapezoid, 3 = cosmic dust
 
-interface AtlasParticle {
-  // Normalized coordinates relative to the Atlas A center (-1..1)
-  bx: number;
-  by: number;
-  bz: number;
-  piece: PieceId;
-  edgeFactor: number; // 0 = interior, 1 = outer dissolving edge
-  size: number;
-  phase: number;
-  driftSpeed: number;
-  driftAngle: number;
-  brightness: number;
-}
-
-// Official 3-part Atlas mark SVG geometry (viewBox 250 280 740 620)
+// Official 3-part Atlas mark geometry (viewBox 250 280 740 620)
 const PATH_RIGHT =
   "M540 410 L598 307 Q624 286 652 307 L968 852 Q980 880 950 880 L818 880 Q800 880 790 864 Z";
 const PATH_LEFT =
@@ -35,105 +21,260 @@ const PATH_LEFT =
 const PATH_BASE =
   "M538 752 L688 752 Q700 752 706 762 L752 864 Q758 880 740 880 L480 880 Q462 880 468 864 L518 762 Q524 752 538 752 Z";
 
-function buildAtlasParticles(): AtlasParticle[] {
-  const particles: AtlasParticle[] = [];
+// Central negative-space cutout triangle so halo dust never muddies the iconic A cutout
+const PATH_INNER_VOID = "M588 575 L702 742 L510 742 Z";
+
+function createGlowSprite(
+  innerColor: string,
+  midColor: string,
+  outerColor: string,
+  size = 32
+): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  if (!ctx) return c;
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+  g.addColorStop(0, innerColor);
+  g.addColorStop(0.28, midColor);
+  g.addColorStop(0.62, outerColor);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  return c;
+}
+
+interface SwarmBuffers {
+  count: number;
+  hx: Float32Array;
+  hy: Float32Array;
+  hz: Float32Array;
+  px: Float32Array;
+  py: Float32Array;
+  pz: Float32Array;
+  vx: Float32Array;
+  vy: Float32Array;
+  vz: Float32Array;
+  piece: Uint8Array;
+  spriteIdx: Uint8Array; // 0=white-hot, 1=ice-cyan, 2=electric-blue, 3=deep-cobalt, 4=emerald-cyan
+  edge: Float32Array; // 0=crisp interior, 1=outer dissolving edge
+  size: Float32Array;
+  phase: Float32Array;
+  speed: Float32Array;
+  life: Float32Array;
+  flowDirX: Float32Array;
+  flowDirY: Float32Array;
+}
+
+function buildSwarm(): SwarmBuffers {
   const off = document.createElement("canvas");
   off.width = 1000;
   off.height = 1000;
   const octx = off.getContext("2d");
-  if (!octx) return particles;
 
   const pRight = new Path2D(PATH_RIGHT);
   const pLeft = new Path2D(PATH_LEFT);
   const pBase = new Path2D(PATH_BASE);
+  const pVoid = new Path2D(PATH_INNER_VOID);
 
-  // Center of the official mark inside viewBox (250..990, 280..900)
+  const countRight = 4000;
+  const countLeft = 2800;
+  const countBase = 1350;
+  const countHalo = 1250;
+  const total = countRight + countLeft + countBase + countHalo;
+
+  const buf: SwarmBuffers = {
+    count: total,
+    hx: new Float32Array(total),
+    hy: new Float32Array(total),
+    hz: new Float32Array(total),
+    px: new Float32Array(total),
+    py: new Float32Array(total),
+    pz: new Float32Array(total),
+    vx: new Float32Array(total),
+    vy: new Float32Array(total),
+    vz: new Float32Array(total),
+    piece: new Uint8Array(total),
+    spriteIdx: new Uint8Array(total),
+    edge: new Float32Array(total),
+    size: new Float32Array(total),
+    phase: new Float32Array(total),
+    speed: new Float32Array(total),
+    life: new Float32Array(total),
+    flowDirX: new Float32Array(total),
+    flowDirY: new Float32Array(total),
+  };
+
+  if (!octx) return buf;
+
   const cx0 = 620;
   const cy0 = 595;
-  const normScale = 355;
+  const normScale = 340;
 
-  // Deterministic pseudo-random for crisp, consistent particle art
-  let seed = 421337;
+  let seed = 884219;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
+  let cursor = 0;
+
   const samplePiece = (
     path: Path2D,
-    piece: PieceId,
-    targetCount: number,
+    pieceId: PieceId,
+    target: number,
     minX: number,
     maxX: number,
     minY: number,
-    maxY: number
+    maxY: number,
+    dirX: number,
+    dirY: number
   ) => {
     let added = 0;
     let tries = 0;
-    while (added < targetCount && tries < targetCount * 22) {
+    while (added < target && tries < target * 30) {
       tries++;
       const x = minX + rand() * (maxX - minX);
       const y = minY + rand() * (maxY - minY);
       if (!octx.isPointInPath(path, x, y)) continue;
 
-      // Detect if near boundary for dissolving stardust effect
-      const probe = 11;
-      const isInterior =
-        octx.isPointInPath(path, x + probe, y) &&
-        octx.isPointInPath(path, x - probe, y) &&
-        octx.isPointInPath(path, x, y + probe) &&
-        octx.isPointInPath(path, x, y - probe);
+      const d1 = 9;
+      const d2 = 20;
+      const inInner =
+        octx.isPointInPath(path, x + d2, y) &&
+        octx.isPointInPath(path, x - d2, y) &&
+        octx.isPointInPath(path, x, y + d2) &&
+        octx.isPointInPath(path, x, y - d2);
+      const inMid =
+        inInner ||
+        (octx.isPointInPath(path, x + d1, y) &&
+          octx.isPointInPath(path, x - d1, y) &&
+          octx.isPointInPath(path, x, y + d1) &&
+          octx.isPointInPath(path, x, y - d1));
 
-      const edgeFactor = isInterior ? rand() * 0.25 : 0.65 + rand() * 0.35;
-      // Dissolve outward slightly on edges (reference image 2 aesthetic)
-      const jitter = edgeFactor > 0.7 ? (rand() - 0.5) * 18 : 0;
+      // Keep crisp high-density crystalline boundaries while preserving luminous solid feel inside
+      const edgeVal = inInner
+        ? rand() * 0.16
+        : inMid
+          ? 0.28 + rand() * 0.25
+          : 0.72 + rand() * 0.28;
 
-      const bx = (x + jitter - cx0) / normScale;
-      const by = (y + jitter - cy0) / normScale;
-      const bz = (rand() - 0.5) * (isInterior ? 0.14 : 0.28);
+      // Only scatter slightly outward on the EXTERIOR edges (never into the inner void!)
+      let sxRaw = x;
+      let syRaw = y;
+      if (edgeVal > 0.78 && rand() > 0.45) {
+        const jx = (rand() - 0.5) * 18;
+        const jy = (rand() - 0.5) * 18;
+        if (!octx.isPointInPath(pVoid, x + jx, y + jy)) {
+          sxRaw = x + jx;
+          syRaw = y + jy;
+        }
+      }
 
-      particles.push({
-        bx,
-        by,
-        bz,
-        piece,
-        edgeFactor,
-        size: isInterior ? 0.85 + rand() * 1.45 : 0.75 + rand() * 2.1,
-        phase: rand() * Math.PI * 2,
-        driftSpeed: 0.4 + rand() * 1.3,
-        driftAngle: rand() * Math.PI * 2,
-        brightness: 0.55 + rand() * 0.45,
-      });
+      const bx = (sxRaw - cx0) / normScale;
+      const by = (syRaw - cy0) / normScale;
+      // Sleek 3D crystalline depth
+      const bz = (rand() - 0.5) * (inInner ? 0.18 : 0.28);
+
+      const idx = cursor++;
+      buf.hx[idx] = bx;
+      buf.hy[idx] = by;
+      buf.hz[idx] = bz;
+      // Magnetic entrance coalescence
+      buf.px[idx] = bx + (rand() - 0.5) * 0.85;
+      buf.py[idx] = by + (rand() - 0.5) * 0.85;
+      buf.pz[idx] = bz + (rand() - 0.5) * 0.7;
+      buf.piece[idx] = pieceId;
+      buf.edge[idx] = edgeVal;
+      buf.phase[idx] = rand() * Math.PI * 2;
+      buf.speed[idx] = 0.6 + rand() * 1.4;
+      buf.life[idx] = rand();
+      buf.flowDirX[idx] = dirX;
+      buf.flowDirY[idx] = dirY;
+
+      // Faithful high-contrast color palette from the 2 reference artworks
+      if (pieceId === 1) {
+        // Left leg: blazing ice-white core with crisp cyan frost along outer rim
+        buf.spriteIdx[idx] =
+          edgeVal > 0.78 ? (rand() > 0.35 ? 1 : 2) : rand() > 0.14 ? 0 : 1;
+      } else if (pieceId === 2) {
+        // Center trapezoid: bright white-ice glowing core
+        buf.spriteIdx[idx] =
+          edgeVal > 0.8 ? 1 : rand() > 0.22 ? 0 : 1;
+      } else {
+        // Right leg: radiant cyan crown transitioning down to electric blue & royal cobalt
+        if (by < -0.45) {
+          buf.spriteIdx[idx] = rand() > 0.35 ? 1 : 0;
+        } else if (by < 0.15) {
+          buf.spriteIdx[idx] = rand() > 0.28 ? 1 : 2;
+        } else {
+          buf.spriteIdx[idx] = rand() > 0.35 ? 2 : 3;
+        }
+      }
+
+      const sparkRoll = rand();
+      buf.size[idx] =
+        sparkRoll > 0.97
+          ? 5.2 + rand() * 4.2
+          : sparkRoll > 0.8
+            ? 2.8 + rand() * 2.0
+            : 1.5 + rand() * 1.4;
+
       added++;
     }
   };
 
-  samplePiece(pRight, "right", 1850, 535, 985, 285, 890);
-  samplePiece(pLeft, "left", 1250, 255, 595, 450, 890);
-  samplePiece(pBase, "base", 560, 458, 765, 745, 890);
+  // Directional plasma flow vectors matching each leg's geometry
+  samplePiece(pRight, 0, countRight, 535, 985, 285, 890, 0.52, 0.85);
+  samplePiece(pLeft, 1, countLeft, 255, 595, 450, 890, 0.52, -0.85);
+  samplePiece(pBase, 2, countBase, 458, 765, 745, 890, 1.0, 0.0);
 
-  // Ambient stardust & bokeh sparks dissolving around the Atlas A
-  for (let i = 0; i < 420; i++) {
+  // Outer cosmic stardust & bokeh sparks (strictly outside the central cutout void)
+  let haloTries = 0;
+  while (cursor < total && haloTries < countHalo * 20) {
+    haloTries++;
     const angle = rand() * Math.PI * 2;
-    const dist = 0.45 + Math.pow(rand(), 0.75) * 0.85;
-    const bx = Math.cos(angle) * dist * 1.05;
-    const by = Math.sin(angle) * dist * 0.92 + 0.04;
-    const bz = (rand() - 0.5) * 0.65;
-    particles.push({
-      bx,
-      by,
-      bz,
-      piece: "halo",
-      edgeFactor: 1,
-      size: rand() > 0.88 ? 2.4 + rand() * 2.2 : 0.7 + rand() * 1.4,
-      phase: rand() * Math.PI * 2,
-      driftSpeed: 0.3 + rand() * 0.9,
-      driftAngle: rand() * Math.PI * 2,
-      brightness: 0.35 + rand() * 0.65,
-    });
+    const radius = 0.58 + Math.pow(rand(), 0.75) * 0.95;
+    const bx = Math.cos(angle) * radius * 1.15;
+    const by = Math.sin(angle) * radius * 0.95 + 0.04;
+    const sxTest = bx * normScale + cx0;
+    const syTest = by * normScale + cy0;
+
+    // Never place halo fog inside the central negative-space triangle
+    if (octx.isPointInPath(pVoid, sxTest, syTest)) continue;
+
+    const bz = (rand() - 0.5) * 0.9;
+    const idx = cursor++;
+    buf.hx[idx] = bx;
+    buf.hy[idx] = by;
+    buf.hz[idx] = bz;
+    buf.px[idx] = bx;
+    buf.py[idx] = by;
+    buf.pz[idx] = bz;
+    buf.piece[idx] = 3;
+    buf.edge[idx] = 1;
+    buf.phase[idx] = rand() * Math.PI * 2;
+    buf.speed[idx] = 0.35 + rand() * 1.05;
+    buf.life[idx] = rand();
+    buf.flowDirX[idx] = 0;
+    buf.flowDirY[idx] = 0;
+
+    const rCol = rand();
+    buf.spriteIdx[idx] = rCol > 0.82 ? 0 : rCol > 0.48 ? 1 : rCol > 0.2 ? 2 : 3;
+
+    const bokehRoll = rand();
+    buf.size[idx] =
+      bokehRoll > 0.93
+        ? 6.8 + rand() * 6.5
+        : bokehRoll > 0.76
+          ? 2.9 + rand() * 2.4
+          : 1.1 + rand() * 1.5;
   }
 
-  return particles;
+  buf.count = cursor;
+  return buf;
 }
 
 export function LivingCoreOrb({
@@ -146,6 +287,11 @@ export function LivingCoreOrb({
   const stateRef = useRef<CoreVoiceState>(state);
   const audioRef = useRef<number>(audioLevel);
   const pulseBoostRef = useRef<number>(0);
+  const pointerRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
 
   useEffect(() => {
     stateRef.current = state;
@@ -164,299 +310,378 @@ export function LivingCoreOrb({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
 
     const reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
 
-    const particles = buildAtlasParticles();
+    const sprites = [
+      createGlowSprite(
+        "rgba(255,255,255,1)",
+        "rgba(240,251,255,0.92)",
+        "rgba(135,220,255,0.28)",
+        32
+      ), // 0: brilliant ice-white
+      createGlowSprite(
+        "rgba(230,252,255,1)",
+        "rgba(40,212,255,0.88)",
+        "rgba(14,165,233,0.26)",
+        32
+      ), // 1: radiant cyan
+      createGlowSprite(
+        "rgba(165,232,255,0.96)",
+        "rgba(22,132,255,0.85)",
+        "rgba(11,59,255,0.24)",
+        32
+      ), // 2: electric azure
+      createGlowSprite(
+        "rgba(110,185,255,0.92)",
+        "rgba(18,86,255,0.8)",
+        "rgba(8,36,185,0.22)",
+        32
+      ), // 3: royal cobalt
+      createGlowSprite(
+        "rgba(235,255,250,1)",
+        "rgba(45,235,210,0.88)",
+        "rgba(16,185,129,0.24)",
+        32
+      ), // 4: listening emerald-cyan
+    ];
+
+    const swarm = buildSwarm();
 
     let rafId = 0;
     let t = 0;
     let smoothAudio = 0;
+    let w = 520;
+    let h = 420;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
+      w = Math.max(280, rect.width);
+      h = Math.max(260, rect.height);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(rect.width * dpr);
-      canvas.height = Math.floor(rect.height * dpr);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
     resize();
     window.addEventListener("resize", resize);
 
-    const drawOrbitalArc = (
+    const drawEnergyOrbit = (
       cx: number,
       cy: number,
       rx: number,
       ry: number,
       tilt: number,
-      phaseOffset: number,
+      phase: number,
       energy: number,
-      alphaBase: number
+      alpha: number
     ) => {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(tilt);
 
-      const startAngle = phaseOffset;
-      const endAngle = phaseOffset + Math.PI * 1.45;
-      const grad = ctx.createLinearGradient(-rx, -ry, rx, ry);
-      grad.addColorStop(0, "rgba(0, 140, 255, 0)");
-      grad.addColorStop(0.35, `rgba(30, 200, 255, ${(alphaBase * 0.55).toFixed(3)})`);
-      grad.addColorStop(0.75, `rgba(180, 240, 255, ${(alphaBase * 0.9).toFixed(3)})`);
-      grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      const start = phase;
+      const end = phase + Math.PI * 1.35;
 
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 1.2 + energy * 1.4;
+      const g = ctx.createLinearGradient(-rx, -ry, rx, ry);
+      g.addColorStop(0, "rgba(11, 59, 255, 0)");
+      g.addColorStop(0.28, `rgba(22, 140, 255, ${(alpha * 0.5).toFixed(3)})`);
+      g.addColorStop(0.75, `rgba(140, 235, 255, ${(alpha * 0.95).toFixed(3)})`);
+      g.addColorStop(1, "rgba(255, 255, 255, 0)");
+
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 1.25 + energy * 1.5;
       ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, startAngle, endAngle);
+      ctx.ellipse(0, 0, rx, ry, 0, start, end);
       ctx.stroke();
 
-      // Bright energy head racing along the orbital stream
-      const headAngle = endAngle - 0.12;
-      const hx = Math.cos(headAngle) * rx;
-      const hy = Math.sin(headAngle) * ry;
-      const headGlow = ctx.createRadialGradient(hx, hy, 0, hx, hy, 12 + energy * 12);
-      headGlow.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, alphaBase * 1.2).toFixed(3)})`);
-      headGlow.addColorStop(0.4, `rgba(30, 210, 255, ${(alphaBase * 0.7).toFixed(3)})`);
-      headGlow.addColorStop(1, "rgba(0, 100, 255, 0)");
-      ctx.fillStyle = headGlow;
-      ctx.beginPath();
-      ctx.arc(hx, hy, 12 + energy * 12, 0, Math.PI * 2);
-      ctx.fill();
+      const headA = end - 0.14;
+      const hx = Math.cos(headA) * rx;
+      const hy = Math.sin(headA) * ry;
+      const rHead = 9 + energy * 12;
+      ctx.globalAlpha = Math.min(1, alpha * 1.15);
+      ctx.drawImage(sprites[0], hx - rHead, hy - rHead, rHead * 2, rHead * 2);
 
       ctx.restore();
     };
 
     const draw = () => {
-      const rect = canvas.getBoundingClientRect();
-      const w = rect.width;
-      const h = rect.height;
-      const cx = w / 2;
+      const cx = w * 0.5;
       const cy = h * 0.46;
-      const scaleBase = Math.min(w, h) * 0.36;
+      const scaleBase = Math.min(w, h) * 0.39;
 
       const curState = stateRef.current;
       const targetAudio = audioRef.current;
-      smoothAudio += (targetAudio - smoothAudio) * 0.2;
-      pulseBoostRef.current *= 0.93;
+      smoothAudio += (targetAudio - smoothAudio) * 0.22;
+      pulseBoostRef.current *= 0.92;
 
-      const speedMult =
+      const tempo =
         curState === "speaking"
-          ? 2.1
+          ? 2.25
           : curState === "thinking"
-            ? 2.8
+            ? 2.9
             : curState === "listening"
-              ? 1.5
-              : 0.9;
+              ? 1.65
+              : 1.05;
 
-      t += reducedMotion ? 0.002 : 0.013 * speedMult;
+      t += reducedMotion ? 0.002 : 0.015 * tempo;
 
       ctx.clearRect(0, 0, w, h);
 
       const heartbeat =
-        Math.sin(t * 2.0) * 0.018 +
-        Math.pow(Math.max(0, Math.sin(t * 1.0)), 6) * 0.03 +
-        pulseBoostRef.current * 0.045;
+        Math.sin(t * 2.1) * 0.02 +
+        Math.pow(Math.max(0, Math.sin(t * 1.05)), 6) * 0.032 +
+        pulseBoostRef.current * 0.055;
 
       const voiceEnergy =
         curState === "speaking"
-          ? 0.22 + smoothAudio * 0.95
+          ? 0.24 + smoothAudio * 1.1
           : curState === "listening"
-            ? 0.14 + smoothAudio * 0.85
+            ? 0.16 + smoothAudio * 0.95
             : curState === "thinking"
-              ? 0.32
-              : 0.05;
+              ? 0.38
+              : 0.06;
 
-      // 1. Deep atmospheric electric-blue nebula glow behind the Atlas A
+      // 1. Subtle deep blue aura behind the A (keeps the central void dark & dramatic)
       ctx.globalCompositeOperation = "source-over";
-      const bgGlowR = scaleBase * (1.55 + voiceEnergy * 0.28);
-      const bgGrad = ctx.createRadialGradient(cx, cy, 8, cx, cy, bgGlowR);
-      if (curState === "listening") {
-        bgGrad.addColorStop(0, "rgba(34, 211, 238, 0.34)");
-        bgGrad.addColorStop(0.4, "rgba(14, 165, 233, 0.16)");
-        bgGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-      } else {
-        bgGrad.addColorStop(0, `rgba(30, 190, 255, ${(0.24 + voiceEnergy * 0.18).toFixed(3)})`);
-        bgGrad.addColorStop(0.42, `rgba(11, 75, 255, ${(0.14 + voiceEnergy * 0.1).toFixed(3)})`);
-        bgGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-      }
-      ctx.fillStyle = bgGrad;
+      ctx.globalAlpha = 1;
+      const auraR = scaleBase * (1.45 + voiceEnergy * 0.28);
+      const aura = ctx.createRadialGradient(cx, cy + scaleBase * 0.08, 12, cx, cy, auraR);
+      aura.addColorStop(0, `rgba(18, 145, 255, ${(0.18 + voiceEnergy * 0.16).toFixed(3)})`);
+      aura.addColorStop(0.45, `rgba(11, 59, 255, ${(0.1 + voiceEnergy * 0.1).toFixed(3)})`);
+      aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(cx, cy, bgGlowR, 0, Math.PI * 2);
+      ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Subtle metallic floor reflection under the Atlas A (matching reference artwork)
+      // 2. Specular metallic floor reflection directly beneath the A's base (reference images 1 & 2)
       const floorY = cy + scaleBase * 0.96;
-      const floorGrad = ctx.createRadialGradient(
-        cx,
-        floorY,
-        4,
-        cx,
-        floorY,
-        scaleBase * 1.15
-      );
-      floorGrad.addColorStop(0, `rgba(140, 225, 255, ${(0.28 + voiceEnergy * 0.18).toFixed(3)})`);
-      floorGrad.addColorStop(0.35, `rgba(22, 119, 255, ${(0.18 + voiceEnergy * 0.12).toFixed(3)})`);
-      floorGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.save();
       ctx.translate(cx, floorY);
-      ctx.scale(1.35, 0.22);
-      ctx.fillStyle = floorGrad;
+      ctx.scale(1.5, 0.18);
+      const floorG = ctx.createRadialGradient(0, 0, 4, 0, 0, scaleBase * 0.92);
+      floorG.addColorStop(
+        0,
+        `rgba(185, 238, 255, ${(0.36 + voiceEnergy * 0.22).toFixed(3)})`
+      );
+      floorG.addColorStop(
+        0.38,
+        `rgba(22, 119, 255, ${(0.24 + voiceEnergy * 0.15).toFixed(3)})`
+      );
+      floorG.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = floorG;
       ctx.beginPath();
-      ctx.arc(0, 0, scaleBase * 0.9, 0, Math.PI * 2);
+      ctx.arc(0, 0, scaleBase * 0.92, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      // 3. Additive layer: orbital light streaks + 4,000+ Atlas-A energy particles
+      // 3. Additive luminous pass
       ctx.globalCompositeOperation = "lighter";
 
-      // Back orbital stream
-      drawOrbitalArc(
+      // Rear orbital light stream
+      drawEnergyOrbit(
         cx,
-        cy + scaleBase * 0.04,
-        scaleBase * (1.16 + voiceEnergy * 0.08),
-        scaleBase * (0.48 + voiceEnergy * 0.05),
-        -0.36,
-        t * 0.9,
+        cy + scaleBase * 0.08,
+        scaleBase * (1.2 + voiceEnergy * 0.08),
+        scaleBase * (0.44 + voiceEnergy * 0.05),
+        -0.32,
+        t * 0.95,
         voiceEnergy,
-        0.55 + voiceEnergy * 0.3
+        0.52 + voiceEnergy * 0.34
       );
 
-      // Gentle 3D living sway (keeps the Atlas A crystal-clear and iconic)
-      const rotY = Math.sin(t * 0.55) * (0.16 + voiceEnergy * 0.08);
-      const rotX = Math.cos(t * 0.42) * 0.07;
+      // Sleek 3D perspective float (keeps all 3 official cuts razor-sharp & readable!)
+      const rotY =
+        Math.sin(t * 0.52) * (0.14 + voiceEnergy * 0.07) +
+        (pointerRef.current.active ? pointerRef.current.x * 0.18 : 0);
+      const rotX =
+        Math.cos(t * 0.4) * 0.07 -
+        (pointerRef.current.active ? pointerRef.current.y * 0.12 : 0);
       const cosY = Math.cos(rotY);
       const sinY = Math.sin(rotY);
       const cosX = Math.cos(rotX);
       const sinX = Math.sin(rotX);
-      const fov = scaleBase * 4.2;
+      const fov = scaleBase * 4.4;
 
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
+      const ptrActive = pointerRef.current.active;
+      const ptrX = pointerRef.current.x;
+      const ptrY = pointerRef.current.y;
 
-        // Organic breathing + speech wave ripple radiating from center
-        const distFromCenter = Math.hypot(p.bx, p.by);
-        const speechRipple =
-          Math.sin(distFromCenter * 8.5 - t * 4.2 + p.phase * 0.3) *
-          voiceEnergy *
-          (p.piece === "halo" ? 0.18 : 0.045 + p.edgeFactor * 0.085);
+      const {
+        count,
+        hx,
+        hy,
+        hz,
+        px,
+        py,
+        pz,
+        vx,
+        vy,
+        vz,
+        piece,
+        spriteIdx,
+        edge,
+        size,
+        phase,
+        speed,
+        life,
+        flowDirX,
+        flowDirY,
+      } = swarm;
 
-        const edgeDrift =
-          p.piece === "halo"
-            ? 0.065 + voiceEnergy * 0.1
-            : p.edgeFactor * (0.018 + voiceEnergy * 0.055);
+      const springK = 0.092;
+      const damping = 0.82;
 
-        const dx =
-          Math.cos(t * p.driftSpeed + p.driftAngle) * edgeDrift +
-          (p.bx * speechRipple);
-        const dy =
-          Math.sin(t * p.driftSpeed * 0.9 + p.phase) * edgeDrift +
-          (p.by * speechRipple);
-        const dz =
-          Math.sin(t * 1.4 + p.phase) * (0.03 + voiceEnergy * 0.12);
+      for (let i = 0; i < count; i++) {
+        const pId = piece[i];
+        const ph = phase[i];
+        const sp = speed[i];
+        const ed = edge[i];
 
-        const x0 = (p.bx + dx) * scaleBase * (1 + heartbeat);
-        const y0 = (p.by + dy) * scaleBase * (1 + heartbeat);
-        const z0 = (p.bz + dz) * scaleBase;
+        let tx = hx[i];
+        let ty = hy[i];
+        let tz = hz[i];
 
-        // 3D rotation
+        if (pId === 3) {
+          // Outer cosmic dust swirling slowly around the A silhouette
+          const orbA = t * 0.2 * sp + ph * 0.12;
+          const co = Math.cos(orbA);
+          const so = Math.sin(orbA);
+          const rx0 = tx * co - tz * so;
+          const rz0 = tx * so + tz * co;
+          tx = rx0 + Math.sin(t * sp + ph) * (0.06 + voiceEnergy * 0.14);
+          ty = ty + Math.cos(t * 0.8 * sp + ph) * (0.06 + voiceEnergy * 0.14);
+          tz = rz0;
+        } else {
+          // Directional plasma current flowing ALONG each bar of the Atlas A
+          const streamCycle = Math.sin(t * 2.2 * sp + ph) * (0.018 + voiceEnergy * 0.045);
+          const microCurl =
+            Math.sin(ty * 5.2 + t * 1.8 * sp + ph) *
+            (0.007 + ed * 0.026) *
+            (1 + voiceEnergy * 1.4);
+
+          const radialDist = Math.hypot(tx, ty) + 0.001;
+          const voiceWave =
+            Math.sin(radialDist * 10.5 - t * 5.6 + ph * 0.2) *
+            voiceEnergy *
+            (0.028 + ed * 0.075);
+
+          tx =
+            tx * (1 + heartbeat + voiceWave) +
+            flowDirX[i] * streamCycle +
+            microCurl;
+          ty =
+            ty * (1 + heartbeat + voiceWave) +
+            flowDirY[i] * streamCycle +
+            microCurl * 0.7;
+          tz =
+            tz +
+            Math.cos(tx * 4.5 + t * 2.0 + ph) * (0.03 + voiceEnergy * 0.13);
+
+          // Stardust embers streaming outward from exterior borders (reference image 2)
+          if (ed > 0.78) {
+            let l = life[i] + 0.007 * sp * (1 + voiceEnergy);
+            if (l > 1) l -= 1;
+            life[i] = l;
+            const drift = Math.sin(l * Math.PI) * (0.042 + voiceEnergy * 0.11);
+            tx += (hx[i] / radialDist) * drift;
+            ty += (hy[i] / radialDist) * drift - drift * 0.25;
+          }
+        }
+
+        // Magnetic cursor repulsion ripple
+        if (ptrActive) {
+          const mdx = px[i] - ptrX;
+          const mdy = py[i] - ptrY;
+          const mdist2 = mdx * mdx + mdy * mdy;
+          if (mdist2 < 0.22 && mdist2 > 0.0001) {
+            const mdist = Math.sqrt(mdist2);
+            const force = (0.47 - mdist) * 0.095;
+            vx[i] += (mdx / mdist) * force;
+            vy[i] += (mdy / mdist) * force;
+            vz[i] += Math.sin(ph + t * 4) * 0.05;
+          }
+        }
+
+        vx[i] = (vx[i] + (tx - px[i]) * springK) * damping;
+        vy[i] = (vy[i] + (ty - py[i]) * springK) * damping;
+        vz[i] = (vz[i] + (tz - pz[i]) * springK) * damping;
+
+        px[i] += vx[i];
+        py[i] += vy[i];
+        pz[i] += vz[i];
+
+        const x0 = px[i] * scaleBase;
+        const y0 = py[i] * scaleBase;
+        const z0 = pz[i] * scaleBase;
+
         const x1 = x0 * cosY - z0 * sinY;
         const z1 = x0 * sinY + z0 * cosY;
         const y2 = y0 * cosX - z1 * sinX;
         const z2 = y0 * sinX + z1 * cosX;
 
-        const proj = fov / (fov + z2 + scaleBase * 0.5);
+        const proj = fov / (fov + z2 + scaleBase * 0.55);
+        if (proj <= 0.1) continue;
+
         const sx = cx + x1 * proj;
         const sy = cy + y2 * proj;
 
-        const shimmer =
-          0.68 + 0.32 * Math.sin(t * 3.1 * p.driftSpeed + p.phase);
-        const alpha = Math.min(
-          0.95,
-          p.brightness *
-            shimmer *
-            (p.piece === "halo" ? 0.48 + voiceEnergy * 0.3 : 0.72 + voiceEnergy * 0.25)
-        );
+        const twinkle = 0.65 + 0.35 * Math.sin(t * 4.0 * sp + ph);
+        const alpha =
+          twinkle *
+          (pId === 3
+            ? 0.44 + voiceEnergy * 0.32
+            : 0.78 + voiceEnergy * 0.22);
 
-        let fill: string;
-        if (p.piece === "left") {
-          // Reference left leg: luminous ice-white / silver-cyan
-          fill =
-            p.edgeFactor > 0.7
-              ? `rgba(125, 211, 252, ${alpha.toFixed(3)})`
-              : `rgba(240, 250, 255, ${alpha.toFixed(3)})`;
-        } else if (p.piece === "base") {
-          // Reference center trapezoid: bright white-ice core to cyan-blue
-          fill =
-            p.by > 0.65
-              ? `rgba(165, 228, 255, ${alpha.toFixed(3)})`
-              : `rgba(245, 252, 255, ${alpha.toFixed(3)})`;
-        } else if (p.piece === "right") {
-          // Reference right leg: glowing cyan apex transitioning to deep electric blue
-          if (p.by < -0.35) {
-            fill = `rgba(110, 238, 255, ${alpha.toFixed(3)})`;
-          } else if (p.by < 0.25) {
-            fill = `rgba(30, 192, 255, ${alpha.toFixed(3)})`;
-          } else {
-            fill = `rgba(24, 115, 255, ${alpha.toFixed(3)})`;
-          }
-        } else {
-          // Ambient stardust & electric blue bokeh
-          fill =
-            curState === "listening" && p.phase > Math.PI
-              ? `rgba(56, 235, 215, ${(alpha * 0.75).toFixed(3)})`
-              : p.phase > 4.4
-                ? `rgba(220, 244, 255, ${(alpha * 0.8).toFixed(3)})`
-                : `rgba(30, 150, 255, ${(alpha * 0.75).toFixed(3)})`;
-        }
+        const sIdx =
+          curState === "listening" && (i & 3) === 0 ? 4 : spriteIdx[i];
+        const drawR =
+          size[i] *
+          proj *
+          (1 + voiceEnergy * (pId === 3 ? 0.35 : 0.2));
 
-        const r = Math.max(
-          0.55,
-          p.size * proj * (1 + voiceEnergy * (p.piece === "halo" ? 0.4 : 0.22))
+        ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+        ctx.drawImage(
+          sprites[sIdx],
+          sx - drawR,
+          sy - drawR,
+          drawR * 2,
+          drawR * 2
         );
-        ctx.fillStyle = fill;
-        ctx.beginPath();
-        ctx.arc(sx, sy, r, 0, Math.PI * 2);
-        ctx.fill();
       }
 
-      // Front orbital energy arc sweeping across the Atlas A
-      drawOrbitalArc(
+      // Front sweeping energy orbit wrapping the A (reference image 1)
+      drawEnergyOrbit(
         cx,
-        cy + scaleBase * 0.08,
-        scaleBase * (1.06 + voiceEnergy * 0.1),
-        scaleBase * (0.4 + voiceEnergy * 0.06),
+        cy + scaleBase * 0.12,
+        scaleBase * (1.08 + voiceEnergy * 0.09),
+        scaleBase * (0.37 + voiceEnergy * 0.05),
         0.24,
-        -t * 1.15 + 1.8,
+        -t * 1.18 + 2.1,
         voiceEnergy,
-        0.62 + voiceEnergy * 0.35
+        0.62 + voiceEnergy * 0.36
       );
 
-      // Apex energy flare (top of the A, just like reference image 1)
-      const apexX = cx + 0.01 * scaleBase;
-      const apexY = cy - 0.78 * scaleBase;
-      const flareR = scaleBase * (0.32 + voiceEnergy * 0.22);
-      const apexGrad = ctx.createRadialGradient(
-        apexX,
-        apexY,
-        0,
-        apexX,
-        apexY,
-        flareR
+      // Subtle integrated crown highlight right on the A apex (never a floating detached ball)
+      const apexX = cx + 0.02 * scaleBase;
+      const apexY = cy - 0.82 * scaleBase;
+      const flareR = scaleBase * (0.17 + voiceEnergy * 0.12);
+      ctx.globalAlpha = 0.52 + voiceEnergy * 0.35;
+      ctx.drawImage(
+        sprites[1],
+        apexX - flareR,
+        apexY - flareR,
+        flareR * 2,
+        flareR * 2
       );
-      apexGrad.addColorStop(0, `rgba(220, 252, 255, ${(0.55 + voiceEnergy * 0.35).toFixed(3)})`);
-      apexGrad.addColorStop(0.35, `rgba(0, 215, 255, ${(0.28 + voiceEnergy * 0.2).toFixed(3)})`);
-      apexGrad.addColorStop(1, "rgba(0, 120, 255, 0)");
-      ctx.fillStyle = apexGrad;
-      ctx.beginPath();
-      ctx.arc(apexX, apexY, flareR, 0, Math.PI * 2);
-      ctx.fill();
 
+      ctx.globalAlpha = 1;
       rafId = window.requestAnimationFrame(draw);
     };
 
@@ -468,17 +693,32 @@ export function LivingCoreOrb({
     };
   }, []);
 
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleBase = Math.min(rect.width, rect.height) * 0.39;
+    const cx = rect.width * 0.5;
+    const cy = rect.height * 0.46;
+    pointerRef.current = {
+      x: (e.clientX - rect.left - cx) / scaleBase,
+      y: (e.clientY - rect.top - cy) / scaleBase,
+      active: true,
+    };
+  };
+
+  const handlePointerLeave = () => {
+    pointerRef.current.active = false;
+  };
+
   return (
     <button
       type="button"
       onClick={onClick}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
       aria-label="Atlas-SI Living Core"
-      className="group relative mx-auto flex h-[320px] w-[340px] cursor-pointer items-center justify-center focus:outline-none sm:h-[380px] sm:w-[420px] md:h-[430px] md:w-[480px]"
+      className="group relative mx-auto flex h-[340px] w-[360px] cursor-pointer items-center justify-center focus:outline-none sm:h-[400px] sm:w-[460px] md:h-[430px] md:w-[540px]"
     >
-      <canvas
-        ref={canvasRef}
-        className="h-full w-full transition-transform duration-500 group-hover:scale-[1.03]"
-      />
+      <canvas ref={canvasRef} className="h-full w-full" />
     </button>
   );
 }

@@ -90,12 +90,12 @@ export function TubesBackground() {
         ref={canvasRef}
         className="h-full w-full opacity-90"
       />
-      {/* Subtle radial vignette keeping the center pitch-black and deep */}
+      {/* Deep radial vignette so the 3D Tubes orbit brightly around a pitch-black stage */}
       <div
         className="absolute inset-0"
         style={{
           background:
-            "radial-gradient(circle at 50% 42%, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.58) 56%, rgba(0,0,0,0.92) 100%)",
+            "radial-gradient(circle at 50% 45%, rgba(0,0,0,0.46) 0%, rgba(0,0,0,0.52) 48%, rgba(0,0,0,0.92) 100%)",
         }}
       />
     </div>

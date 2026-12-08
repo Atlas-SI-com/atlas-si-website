@@ -644,14 +644,14 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   return (
     <section
       id="lab"
-      className="relative z-10 flex min-h-screen flex-col items-center justify-center px-6 pb-16 pt-28 text-center"
+      className="relative z-10 flex min-h-screen flex-col items-center justify-center px-6 pb-12 pt-20 text-center"
     >
       {/* Live telemetry pill */}
-      <div className="mb-6 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-white/15 bg-black/60 px-4 py-1.5 text-[11px] font-medium tracking-[0.14em] text-zinc-300 backdrop-blur-md">
-        <span className="inline-flex h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee]" />
+      <div className="mb-3 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-white/15 bg-black/65 px-4 py-1.5 text-[11px] font-medium tracking-[0.14em] text-zinc-300 backdrop-blur-md">
+        <span className="inline-flex h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8]" />
         <span>{dict.hero.nodeTelemetryLabel}</span>
         <span className="text-white/25">·</span>
-        <span className="text-cyan-300">ATLAS-OMNI-EXPERIMENTAL</span>
+        <span className="text-sky-300">ATLAS-OMNI-EXPERIMENTAL</span>
         <span className="text-white/25">·</span>
         <span
           className={`rounded px-1.5 py-0.5 text-[10px] tracking-[0.12em] ${
@@ -669,15 +669,15 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
       </div>
 
       {/* Eyebrow & Headline */}
-      <p className="mb-3 text-xs font-semibold tracking-[0.22em] text-cyan-300/90 uppercase">
+      <p className="mb-2 text-[11px] font-semibold tracking-[0.24em] text-sky-300/90 uppercase">
         {dict.hero.eyebrow}
       </p>
-      <h1 className="max-w-4xl bg-gradient-to-b from-white via-zinc-100 to-zinc-400 bg-clip-text text-4xl font-semibold tracking-tight text-transparent sm:text-5xl md:text-6xl">
+      <h1 className="max-w-3xl bg-gradient-to-b from-white via-zinc-100 to-zinc-400 bg-clip-text pb-2 text-3xl leading-[1.14] font-semibold tracking-tight text-transparent sm:text-5xl">
         {dict.hero.title}
       </h1>
 
-      {/* Centerpiece Living Atomic Core */}
-      <div className="my-2">
+      {/* Centerpiece Living Atlas-A 3D Particle Core */}
+      <div className="-my-4">
         <LivingCoreOrb
           state={voiceState}
           audioLevel={audioLevel}
@@ -687,7 +687,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
       </div>
 
       {/* Subtitle */}
-      <p className="mb-6 max-w-2xl text-sm leading-relaxed text-zinc-300 sm:text-base">
+      <p className="mb-5 max-w-xl text-sm leading-relaxed text-zinc-300/90 sm:text-[15px]">
         {dict.hero.subtitle}
       </p>
 
