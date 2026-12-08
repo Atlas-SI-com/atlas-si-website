@@ -48,7 +48,7 @@ async function callOpenAICompat(
     body: JSON.stringify({
       model,
       temperature: 0.85,
-      max_tokens: 140,
+      max_tokens: 180,
       messages: [
         { role: "system", content: systemPrompt },
         ...history,
@@ -68,7 +68,6 @@ async function callOpenAICompat(
 async function callGeminiModel(
   apiKey: string,
   model: string,
-  disableThinking: boolean,
   systemPrompt: string,
   history: ChatTurn[],
   message: string
@@ -83,21 +82,16 @@ async function callGeminiModel(
     { role: "user", parts: [{ text: message }] },
   ];
 
-  const generationConfig: Record<string, unknown> = {
-    temperature: 0.85,
-    maxOutputTokens: 220,
-  };
-  if (disableThinking) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents,
-      generationConfig,
+      generationConfig: {
+        temperature: 0.85,
+        maxOutputTokens: 200,
+      },
     }),
     signal: AbortSignal.timeout(12000),
   });
@@ -105,12 +99,13 @@ async function callGeminiModel(
   if (!res.ok) return { reply: null, status: res.status };
   const data = (await res.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
   const reply =
     data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || "")
+      ?.filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text || "")
       .join(" ")
       .trim() || null;
   return { reply, status: reply ? 200 : "empty" };
@@ -177,50 +172,49 @@ export async function POST(req: NextRequest) {
       [];
 
     if (groqKey) {
-      attempts.push({
-        tier: "fast-groq",
-        run: () =>
-          callOpenAICompat(
-            "https://api.groq.com/openai/v1/chat/completions",
-            groqKey,
-            process.env.GROQ_VOICE_MODEL?.trim() || "llama-3.3-70b-versatile",
-            systemPrompt,
-            history,
-            message
-          ),
-      });
+      const groqModels = [
+        process.env.GROQ_VOICE_MODEL?.trim(),
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "llama-3.1-8b-instant",
+      ].filter((m): m is string => Boolean(m));
+
+      for (const m of groqModels) {
+        attempts.push({
+          tier: `groq-${m.split("/").pop()}`,
+          run: () =>
+            callOpenAICompat(
+              "https://api.groq.com/openai/v1/chat/completions",
+              groqKey,
+              m,
+              systemPrompt,
+              history,
+              message
+            ),
+        });
+      }
     }
 
     if (geminiKey) {
-      attempts.push({
-        tier: "fast-gem25",
-        run: () =>
-          callGeminiModel(
-            geminiKey,
-            process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-2.5-flash",
-            true,
-            systemPrompt,
-            history,
-            message
-          ),
-      });
-      attempts.push({
-        tier: "fast-gem20",
-        run: () =>
-          callGeminiModel(
-            geminiKey,
-            "gemini-2.0-flash",
-            false,
-            systemPrompt,
-            history,
-            message
-          ),
-      });
+      const geminiModels = [
+        process.env.GEMINI_VOICE_MODEL?.trim(),
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.5-flash",
+      ].filter((m): m is string => Boolean(m));
+
+      for (const m of geminiModels) {
+        attempts.push({
+          tier: `gem-${m}`,
+          run: () =>
+            callGeminiModel(geminiKey, m, systemPrompt, history, message),
+        });
+      }
     }
 
     if (xaiKey) {
       attempts.push({
-        tier: "fast-xai",
+        tier: "xai-grok",
         run: () =>
           callOpenAICompat(
             "https://api.x.ai/v1/chat/completions",
