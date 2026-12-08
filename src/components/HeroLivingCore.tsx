@@ -10,14 +10,26 @@ interface HeroLivingCoreProps {
   dict: Dictionary;
 }
 
+type ChatTurn = { role: "user" | "assistant"; content: string };
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  [index: number]: SpeechRecognitionAlternativeLike;
+  isFinal: boolean;
+}
+
 interface SpeechRecognitionEventLike {
   results: {
-    [index: number]: {
-      [index: number]: { transcript: string };
-      isFinal: boolean;
-    };
+    [index: number]: SpeechRecognitionResultLike;
     length: number;
   };
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
 }
 
 interface SpeechRecognitionLike {
@@ -25,7 +37,7 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   continuous: boolean;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -37,6 +49,49 @@ const SPEECH_LANG: Record<Locale, string> = {
   en: "en-US",
 };
 
+const MIC_STATUS_COPY: Record<
+  Locale,
+  {
+    speakNow: string;
+    micDenied: string;
+    unsupported: string;
+    noSpeech: string;
+    youLabel: string;
+    coreLabel: string;
+  }
+> = {
+  "pt-br": {
+    speakNow: "Microfone ativo — pode falar naturalmente...",
+    micDenied:
+      "Permissão de microfone bloqueada no navegador. Libere o microfone ou escreva abaixo.",
+    unsupported:
+      "Reconhecimento de voz não suportado neste navegador (use Chrome/Edge ou escreva abaixo).",
+    noSpeech: "Não captei sua voz desta vez — tente falar um pouco mais perto.",
+    youLabel: "Você",
+    coreLabel: "Atlas-SI",
+  },
+  fr: {
+    speakNow: "Micro actif — parlez naturellement...",
+    micDenied:
+      "Accès au micro bloqué par le navigateur. Autorisez le micro ou écrivez ci-dessous.",
+    unsupported:
+      "Reconnaissance vocale non prise en charge ici (utilisez Chrome/Edge ou écrivez ci-dessous).",
+    noSpeech: "Je n'ai pas entendu votre voix — réessayez un peu plus près.",
+    youLabel: "Vous",
+    coreLabel: "Atlas-SI",
+  },
+  en: {
+    speakNow: "Microphone live — speak naturally...",
+    micDenied:
+      "Microphone permission blocked by browser. Allow mic access or type below.",
+    unsupported:
+      "Voice recognition is not supported in this browser (use Chrome/Edge or type below).",
+    noSpeech: "Didn't catch any speech — try speaking a bit closer.",
+    youLabel: "You",
+    coreLabel: "Atlas-SI",
+  },
+};
+
 export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   const [voiceState, setVoiceState] = useState<CoreVoiceState>("idle");
   const [audioLevel, setAudioLevel] = useState(0);
@@ -46,12 +101,31 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   const [inputText, setInputText] = useState("");
   const [transcript, setTranscript] = useState("");
   const [replyText, setReplyText] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
+  const [continuousVoice, setContinuousVoice] = useState(false);
+
+  const historyRef = useRef<ChatTurn[]>([]);
+  const continuousRef = useRef<boolean>(false);
+  const latestHeardRef = useRef<string>("");
+  const silenceTimerRef = useRef<number>(0);
+  const hasSubmittedTurnRef = useRef<boolean>(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const meterRafRef = useRef<number>(0);
-  const speakTimerRef = useRef<number>(0);
+  const micAudioCtxRef = useRef<AudioContext | null>(null);
+  const micMeterRafRef = useRef<number>(0);
+
+  const playbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackUrlRef = useRef<string | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const playbackMeterRafRef = useRef<number>(0);
+  const fallbackTimerRef = useRef<number>(0);
+
+  const copy = MIC_STATUS_COPY[locale];
+
+  useEffect(() => {
+    continuousRef.current = continuousVoice;
+  }, [continuousVoice]);
 
   // Periodic live telemetry heartbeat from AtlasBot-AWS endpoint
   useEffect(() => {
@@ -80,30 +154,62 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
     };
   }, []);
 
-  const stopAudioCapture = useCallback(() => {
-    if (meterRafRef.current) {
-      window.cancelAnimationFrame(meterRafRef.current);
-      meterRafRef.current = 0;
+  const stopMic = useCallback(() => {
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = 0;
     }
-    if (speakTimerRef.current) {
-      window.clearInterval(speakTimerRef.current);
-      speakTimerRef.current = 0;
+    if (micMeterRafRef.current) {
+      window.cancelAnimationFrame(micMeterRafRef.current);
+      micMeterRafRef.current = 0;
     }
     if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        recognitionRef.current.stop();
+        rec.stop();
       } catch {
         // noop
       }
-      recognitionRef.current = null;
     }
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((tr) => tr.stop());
       micStreamRef.current = null;
     }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
+    if (micAudioCtxRef.current) {
+      micAudioCtxRef.current.close().catch(() => {});
+      micAudioCtxRef.current = null;
+    }
+  }, []);
+
+  const stopPlayback = useCallback(() => {
+    if (playbackMeterRafRef.current) {
+      window.cancelAnimationFrame(playbackMeterRafRef.current);
+      playbackMeterRafRef.current = 0;
+    }
+    if (fallbackTimerRef.current) {
+      window.clearInterval(fallbackTimerRef.current);
+      fallbackTimerRef.current = 0;
+    }
+    if (playbackAudioRef.current) {
+      try {
+        playbackAudioRef.current.pause();
+        playbackAudioRef.current.src = "";
+      } catch {
+        // noop
+      }
+      playbackAudioRef.current = null;
+    }
+    if (playbackUrlRef.current) {
+      URL.revokeObjectURL(playbackUrlRef.current);
+      playbackUrlRef.current = null;
+    }
+    if (playbackCtxRef.current) {
+      playbackCtxRef.current.close().catch(() => {});
+      playbackCtxRef.current = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -111,63 +217,191 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
     setAudioLevel(0);
   }, []);
 
-  useEffect(() => {
-    return () => stopAudioCapture();
-  }, [stopAudioCapture]);
+  const stopAll = useCallback(() => {
+    continuousRef.current = false;
+    setContinuousVoice(false);
+    stopMic();
+    stopPlayback();
+    setVoiceState("idle");
+  }, [stopMic, stopPlayback]);
 
-  const speakResponse = useCallback(
+  useEffect(() => {
+    return () => {
+      stopMic();
+      stopPlayback();
+    };
+  }, [stopMic, stopPlayback]);
+
+  const startListeningRef = useRef<() => Promise<void>>(async () => {});
+
+  const onAfterReplyFinished = useCallback(() => {
+    setAudioLevel(0);
+    if (continuousRef.current) {
+      window.setTimeout(() => {
+        if (continuousRef.current) {
+          void startListeningRef.current();
+        }
+      }, 320);
+    } else {
+      setVoiceState("idle");
+    }
+  }, []);
+
+  // Fallback browser speech (preferring natural/Google voices if Neural TTS endpoint fails)
+  const speakBrowserFallback = useCallback(
     (text: string) => {
       if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        setVoiceState("idle");
+        onAfterReplyFinished();
         return;
       }
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = SPEECH_LANG[locale];
-      utter.rate = 1.03;
-      utter.pitch = 0.98;
+      const targetLang = SPEECH_LANG[locale];
+      utter.lang = targetLang;
+      utter.rate = 1.02;
+
+      const voices = window.speechSynthesis.getVoices();
+      const langPrefix = targetLang.slice(0, 2).toLowerCase();
+      const preferred =
+        voices.find(
+          (v) =>
+            v.lang.toLowerCase().startsWith(langPrefix) &&
+            /natural|neural|google|luciana|francisca|thalita|thomas|denise|ava|samantha/i.test(
+              v.name
+            )
+        ) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+      if (preferred) utter.voice = preferred;
 
       utter.onstart = () => {
         setVoiceState("speaking");
         let phase = 0;
-        speakTimerRef.current = window.setInterval(() => {
+        fallbackTimerRef.current = window.setInterval(() => {
           phase += 0.45;
-          const level =
-            0.32 +
-            Math.abs(Math.sin(phase) * Math.cos(phase * 0.63)) * 0.62;
-          setAudioLevel(level);
+          setAudioLevel(
+            0.28 + Math.abs(Math.sin(phase) * Math.cos(phase * 0.67)) * 0.58
+          );
         }, 70);
       };
 
       const finish = () => {
-        if (speakTimerRef.current) {
-          window.clearInterval(speakTimerRef.current);
-          speakTimerRef.current = 0;
+        if (fallbackTimerRef.current) {
+          window.clearInterval(fallbackTimerRef.current);
+          fallbackTimerRef.current = 0;
         }
-        setAudioLevel(0);
-        setVoiceState("idle");
+        onAfterReplyFinished();
       };
 
       utter.onend = finish;
       utter.onerror = finish;
       window.speechSynthesis.speak(utter);
     },
-    [locale]
+    [locale, onAfterReplyFinished]
+  );
+
+  // Primary Neural Voice Playback with real AudioContext spectrum driving the Orb
+  const speakNeuralResponse = useCallback(
+    async (text: string) => {
+      stopPlayback();
+      try {
+        const res = await fetch("/api/core-tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, locale }),
+        });
+
+        if (!res.ok) {
+          speakBrowserFallback(text);
+          return;
+        }
+
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        playbackUrlRef.current = url;
+
+        const audio = new Audio(url);
+        audio.preload = "auto";
+        playbackAudioRef.current = audio;
+
+        // Wire real audio frequency analyser so the sphere pulses with actual speech energy
+        try {
+          const ctx = new AudioContext();
+          playbackCtxRef.current = ctx;
+          if (ctx.state === "suspended") {
+            await ctx.resume();
+          }
+          const src = ctx.createMediaElementSource(audio);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
+          src.connect(analyser);
+          analyser.connect(ctx.destination);
+
+          const dataArr = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            if (!playbackAudioRef.current || playbackAudioRef.current.paused) {
+              return;
+            }
+            analyser.getByteFrequencyData(dataArr);
+            // Focus on human speech frequency band (bins 2..48)
+            let sum = 0;
+            const end = Math.min(48, dataArr.length);
+            for (let i = 2; i < end; i++) sum += dataArr[i];
+            const level = Math.min(1, sum / ((end - 2) * 145));
+            setAudioLevel(level);
+            playbackMeterRafRef.current = window.requestAnimationFrame(tick);
+          };
+
+          audio.onplay = () => {
+            setVoiceState("speaking");
+            playbackMeterRafRef.current = window.requestAnimationFrame(tick);
+          };
+        } catch {
+          audio.onplay = () => {
+            setVoiceState("speaking");
+          };
+        }
+
+        const handleDone = () => {
+          stopPlayback();
+          onAfterReplyFinished();
+        };
+
+        audio.onended = handleDone;
+        audio.onerror = () => {
+          stopPlayback();
+          speakBrowserFallback(text);
+        };
+
+        await audio.play();
+      } catch {
+        speakBrowserFallback(text);
+      }
+    },
+    [locale, onAfterReplyFinished, speakBrowserFallback, stopPlayback]
   );
 
   const sendToCore = useCallback(
     async (message: string, withSpeech = true) => {
       const cleaned = message.trim();
       if (!cleaned) return;
-      stopAudioCapture();
+      stopMic();
+      stopPlayback();
+      setStatusNotice("");
       setTranscript(cleaned);
       setVoiceState("thinking");
+
+      const currentHistory = historyRef.current.slice(-8);
 
       try {
         const res = await fetch("/api/core-chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: cleaned, locale }),
+          body: JSON.stringify({
+            message: cleaned,
+            locale,
+            history: currentHistory,
+          }),
         });
         const data = (await res.json()) as {
           reply?: string;
@@ -176,8 +410,18 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         if (data.mode) setApiMode(data.mode);
         const answer = data.reply || "";
         setReplyText(answer);
+
+        if (answer) {
+          const nextHistory: ChatTurn[] = [
+            ...currentHistory,
+            { role: "user", content: cleaned },
+            { role: "assistant", content: answer },
+          ];
+          historyRef.current = nextHistory.slice(-10);
+        }
+
         if (withSpeech && answer) {
-          speakResponse(answer);
+          await speakNeuralResponse(answer);
         } else {
           setVoiceState("idle");
         }
@@ -185,15 +429,15 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         setVoiceState("idle");
       }
     },
-    [locale, speakResponse, stopAudioCapture]
+    [locale, speakNeuralResponse, stopMic, stopPlayback]
   );
 
-  const startVoiceSession = useCallback(async () => {
-    if (voiceState !== "idle") {
-      stopAudioCapture();
-      setVoiceState("idle");
-      return;
-    }
+  const startListening = useCallback(async () => {
+    stopMic();
+    stopPlayback();
+    setStatusNotice("");
+    latestHeardRef.current = "";
+    hasSubmittedTurnRef.current = false;
 
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
@@ -201,12 +445,20 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
     };
     const RecCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
 
-    // Start live microphone volume meter so the particle sphere pulses with real voice
+    if (!RecCtor) {
+      setStatusNotice(copy.unsupported);
+      continuousRef.current = false;
+      setContinuousVoice(false);
+      setVoiceState("idle");
+      return;
+    }
+
+    // 1. Open real microphone stream so the user sees immediate live reactivity
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       micStreamRef.current = stream;
       const ctx = new AudioContext();
-      audioCtxRef.current = ctx;
+      micAudioCtxRef.current = ctx;
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -214,75 +466,123 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
       const buf = new Uint8Array(analyser.frequencyBinCount);
 
       const tick = () => {
+        if (!micStreamRef.current) return;
         analyser.getByteFrequencyData(buf);
         let sum = 0;
         for (let i = 0; i < buf.length; i++) sum += buf[i];
-        const avg = sum / buf.length / 180;
-        setAudioLevel(Math.min(1, avg));
-        meterRafRef.current = window.requestAnimationFrame(tick);
+        const avg = Math.min(1, sum / buf.length / 110);
+        setAudioLevel(avg);
+        micMeterRafRef.current = window.requestAnimationFrame(tick);
       };
-      meterRafRef.current = window.requestAnimationFrame(tick);
+      micMeterRafRef.current = window.requestAnimationFrame(tick);
     } catch {
-      // Mic denied or unavailable: still allow text interaction cleanly
-    }
-
-    if (!RecCtor) {
-      // Browser without SpeechRecognition: greet vocally via Core
-      const introPrompt =
-        locale === "fr"
-          ? "Présente brièvement Atlas-Omni-2B sur AtlasBot-AWS."
-          : locale === "en"
-            ? "Briefly introduce Atlas-Omni-2B on AtlasBot-AWS."
-            : "Apresente brevemente o Atlas-Omni-2B rodando na AtlasBot-AWS.";
-      await sendToCore(introPrompt, true);
+      setStatusNotice(copy.micDenied);
+      continuousRef.current = false;
+      setContinuousVoice(false);
+      setVoiceState("idle");
       return;
     }
 
     setVoiceState("listening");
-    setTranscript("");
+    setStatusNotice(copy.speakNow);
 
     const rec = new RecCtor();
     rec.lang = SPEECH_LANG[locale];
     rec.interimResults = true;
-    rec.continuous = false;
+    rec.continuous = true;
     recognitionRef.current = rec;
 
-    let finalSpoken = "";
+    const submitHeard = () => {
+      if (hasSubmittedTurnRef.current) return;
+      const textToSend = latestHeardRef.current.trim();
+      if (!textToSend) return;
+      hasSubmittedTurnRef.current = true;
+      void sendToCore(textToSend, true);
+    };
 
     rec.onresult = (event) => {
       let combined = "";
+      let endedWithFinal = false;
       for (let i = 0; i < event.results.length; i++) {
         combined += event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalSpoken = combined;
-        }
+        endedWithFinal = Boolean(event.results[i].isFinal);
       }
-      setTranscript(combined);
+      const trimmed = combined.trim();
+      if (!trimmed) return;
+
+      latestHeardRef.current = trimmed;
+      setTranscript(trimmed);
+      setStatusNotice("");
+
+      if (silenceTimerRef.current) {
+        window.clearTimeout(silenceTimerRef.current);
+      }
+      // Natural pause detection: faster once speech is marked final, slightly longer while speaking
+      silenceTimerRef.current = window.setTimeout(
+        submitHeard,
+        endedWithFinal ? 950 : 1650
+      );
     };
 
-    rec.onerror = () => {
-      stopAudioCapture();
-      setVoiceState("idle");
+    rec.onerror = (ev) => {
+      const code = ev?.error || "";
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setStatusNotice(copy.micDenied);
+        stopAll();
+        return;
+      }
+      if (code === "no-speech") {
+        setStatusNotice(copy.noSpeech);
+      }
     };
 
     rec.onend = () => {
-      const textToSend = finalSpoken.trim();
-      if (textToSend) {
-        void sendToCore(textToSend, true);
+      if (hasSubmittedTurnRef.current) return;
+      const leftover = latestHeardRef.current.trim();
+      if (leftover) {
+        hasSubmittedTurnRef.current = true;
+        void sendToCore(leftover, true);
       } else {
-        stopAudioCapture();
+        stopMic();
+        setAudioLevel(0);
         setVoiceState("idle");
       }
     };
 
-    rec.start();
-  }, [locale, sendToCore, stopAudioCapture, voiceState]);
+    try {
+      rec.start();
+    } catch {
+      stopAll();
+    }
+  }, [copy, locale, sendToCore, stopAll, stopMic, stopPlayback]);
+
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
+  const toggleVoiceSession = useCallback(async () => {
+    if (voiceState === "listening" && latestHeardRef.current.trim()) {
+      // User tapped while speaking: send what they said immediately
+      hasSubmittedTurnRef.current = true;
+      await sendToCore(latestHeardRef.current.trim(), true);
+      return;
+    }
+    if (voiceState !== "idle") {
+      stopAll();
+      return;
+    }
+    continuousRef.current = true;
+    setContinuousVoice(true);
+    await startListening();
+  }, [sendToCore, startListening, stopAll, voiceState]);
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const val = inputText.trim();
     if (!val) return;
     setInputText("");
+    continuousRef.current = false;
+    setContinuousVoice(false);
     void sendToCore(val, true);
   };
 
@@ -328,12 +628,12 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
           state={voiceState}
           audioLevel={audioLevel}
           pulseSeq={pulseSeq}
-          onClick={() => void startVoiceSession()}
+          onClick={() => void toggleVoiceSession()}
         />
       </div>
 
       {/* Subtitle */}
-      <p className="mb-7 max-w-2xl text-sm leading-relaxed text-zinc-300 sm:text-base">
+      <p className="mb-6 max-w-2xl text-sm leading-relaxed text-zinc-300 sm:text-base">
         {dict.hero.subtitle}
       </p>
 
@@ -341,7 +641,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
       <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
-          onClick={() => void startVoiceSession()}
+          onClick={() => void toggleVoiceSession()}
           className={`inline-flex cursor-pointer items-center gap-2.5 rounded-full px-6 py-3 text-sm font-medium transition-all ${
             voiceState === "idle"
               ? "bg-white text-black shadow-[0_0_32px_rgba(0,229,255,0.35)] hover:bg-cyan-100"
@@ -357,7 +657,9 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
           )}
           <span>{voiceButtonLabel}</span>
           {voiceState !== "idle" && (
-            <span className="ml-1 text-xs opacity-75">· {dict.hero.voiceStopCta}</span>
+            <span className="ml-1 text-xs opacity-75">
+              · {dict.hero.voiceStopCta}
+            </span>
           )}
         </button>
 
@@ -370,8 +672,33 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         </a>
       </div>
 
+      {/* Live Microphone Level Visualizer & Status Notice */}
+      {(voiceState === "listening" || statusNotice) && (
+        <div className="mt-4 flex flex-col items-center gap-2">
+          {voiceState === "listening" && (
+            <div
+              className="flex h-5 items-center gap-1"
+              aria-hidden="true"
+            >
+              {[0.4, 0.7, 1, 0.85, 0.55, 0.9, 0.5].map((mult, idx) => (
+                <span
+                  key={idx}
+                  className="w-1 rounded-full bg-emerald-400 transition-all duration-75"
+                  style={{
+                    height: `${Math.max(4, Math.round((0.18 + audioLevel * mult) * 20))}px`,
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {statusNotice && (
+            <p className="text-xs text-cyan-200/90">{statusNotice}</p>
+          )}
+        </div>
+      )}
+
       {/* Text / Voice Transcript Dock */}
-      <div className="mt-6 w-full max-w-xl">
+      <div className="mt-5 w-full max-w-xl">
         <form
           onSubmit={handleTextSubmit}
           className="flex items-center gap-2 rounded-full border border-white/15 bg-black/65 px-4 py-2 backdrop-blur-md focus-within:border-cyan-400/50"
@@ -397,12 +724,17 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
           <div className="mt-3 rounded-2xl border border-cyan-400/20 bg-black/75 p-4 text-left backdrop-blur-md">
             {transcript && (
               <p className="mb-1.5 text-xs text-zinc-400">
-                <span className="font-semibold text-zinc-200">You:</span> {transcript}
+                <span className="font-semibold text-zinc-200">
+                  {copy.youLabel}:
+                </span>{" "}
+                {transcript}
               </p>
             )}
             {replyText && (
               <p className="text-xs leading-relaxed text-cyan-100 sm:text-sm">
-                <span className="font-semibold text-cyan-300">Atlas-SI Core:</span>{" "}
+                <span className="font-semibold text-cyan-300">
+                  {copy.coreLabel}:
+                </span>{" "}
                 {replyText}
               </p>
             )}

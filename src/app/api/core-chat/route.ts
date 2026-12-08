@@ -1,68 +1,166 @@
 import { NextRequest, NextResponse } from "next/server";
 
+type ChatTurn = { role: "user" | "assistant"; content: string };
+
 const SYSTEM_PROMPTS: Record<string, string> = {
-  "pt-br":
-    "Você é o Núcleo de Voz do Laboratório Experimental Atlas-SI.com (AtlasGlobal Tech LTD e AtlasHub Brasil). Responda em português do Brasil de forma concisa, técnica, calorosa e transparente (máximo 3 frases curtas, ideal para leitura em voz alta). Fatos verdadeiros: operamos o modelo open-source upstream Liquid AI LFM3-Omni-2B (apelido interno Atlas-Omni-2B) localmente na EC2 AtlasBot-AWS (m7i.2xlarge, eu-north-1) via llama.cpp em avaliação (Fase 1 texto aprovada; visão, voz streaming realtime e benchmarks em andamento), estamos avaliando o candidato Atlas-Core-35B (família Qwen), e expomos nossa camada governada em api.infra.atlas-si.com. Nunca reivindique autoria de pesos upstream.",
-  fr:
-    "Vous êtes le Noyau Vocal du Laboratoire Expérimental Atlas-SI.com (AtlasGlobal Tech LTD et AtlasHub Brasil). Répondez en français de manière concise, technique et transparente (3 phrases courtes maximum, adaptées à la lecture vocale). Faits vérifiés : nous évaluons le modèle open-source upstream Liquid AI LFM3-Omni-2B (nom interne Atlas-Omni-2B) en local sur notre EC2 AtlasBot-AWS (m7i.2xlarge, eu-north-1) via llama.cpp (Phase 1 texte validée ; vision, voix temps réel et benchmarks en cours), nous étudions le candidat Atlas-Core-35B (famille Qwen) et nous exposons notre passerelle gouvernée sur api.infra.atlas-si.com. Ne revendiquez jamais la propriété des poids upstream.",
-  en:
-    "You are the Voice Core of the Atlas-SI.com Experimental Lab (AtlasGlobal Tech LTD and AtlasHub Brasil). Reply in English concisely, technically, and transparently (at most 3 short sentences, ideal for speech output). Verified facts: we are evaluating the upstream open-source model Liquid AI LFM3-Omni-2B (internal alias Atlas-Omni-2B) locally on our AtlasBot-AWS EC2 (m7i.2xlarge, eu-north-1) via llama.cpp (Phase 1 text passed; vision, realtime voice, and benchmarks underway), evaluating the Atlas-Core-35B candidate (Qwen family), and serving our governed inference layer at api.infra.atlas-si.com. Never claim authorship of upstream model weights.",
+  "pt-br": `Você é a voz experimental do laboratório Atlas-SI — uma demo conversacional direta, natural, humana e calorosa.
+Regras essenciais:
+- Responda em português do Brasil natural, como numa conversa falada real.
+- Seja breve e fluida: 1 a 2 frases curtas (máximo ~35 palavras), sem listas, sem markdown, sem asteriscos e sem jargão excessivo.
+- Responda diretamente ao que a pessoa disse! Se ela disser apenas "oi", "olá", "tudo bem" ou testar o microfone, cumprimente de volta com leveza e pergunte como pode ajudar ou sobre o que ela quer conversar.
+- NUNCA despeje fichas técnicas, especificações de servidor ou detalhes de modelos sem a pessoa perguntar.
+- Se a pessoa perguntar sobre o laboratório ou os modelos, responda de forma leve e honesta: estamos testando modelos open-source locais como o Atlas-Omni-2B na nossa nuvem AWS e pesquisando IA generativa agêntica.`,
+
+  fr: `Vous êtes la voix expérimentale du laboratoire Atlas-SI — une démo conversationnelle directe, naturelle, humaine et chaleureuse.
+Règles essentielles :
+- Répondez en français naturel, comme dans une vraie discussion orale.
+- Soyez bref et fluide : 1 à 2 phrases courtes (maximum ~35 mots), sans listes, sans markdown, sans astérisques.
+- Répondez directement à ce que la personne vient de dire. Si elle dit simplement "salut", "bonjour" ou teste le micro, répondez chaleureusement et demandez-lui de quoi elle souhaite parler.
+- Ne récitez JAMAIS de fiche technique ou de spécifications serveur si l'utilisateur ne l'a pas demandé.
+- Si elle pose une question sur le labo ou les modèles, répondez simplement : nous évaluons des modèles open-source locaux comme Atlas-Omni-2B sur notre infrastructure AWS pour la recherche en IA agentique.`,
+
+  en: `You are the experimental voice of the Atlas-SI lab — a direct, natural, warm conversational voice demo.
+Essential rules:
+- Speak in natural conversational English, as in a real spoken dialogue.
+- Keep it brief and fluid: 1 to 2 short sentences (under ~35 words), no bullet points, no markdown, no asterisks.
+- Respond directly to what the person just said. If they simply say "hi", "hello", or test the mic, greet them warmly and ask what they'd like to talk about.
+- NEVER dump technical specs, server details, or model lists unless the user specifically asks.
+- If they ask about the lab or models, answer simply and honestly: we are experimenting with local open-source models like Atlas-Omni-2B on our AWS lab for agentic generative AI.`,
 };
 
-function buildPreviewReply(message: string, locale: string): string {
-  const q = message.toLowerCase();
+function matchesAny(text: string, patterns: RegExp[]): boolean {
+  return patterns.some((re) => re.test(text));
+}
+
+function buildConversationalFallback(
+  message: string,
+  locale: string,
+  historyCount: number
+): string {
+  const q = message
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+
   if (locale === "fr") {
-    if (q.includes("qwen") || q.includes("35b") || q.includes("core")) {
-      return "Atlas-Core-35B est actuellement au stade Proposé dans notre catalogue, avec la famille Qwen comme candidat principal pour le raisonnement et les agents asynchrones. La sélection finale du checkpoint dépendra de nos prochains benchmarks mémoire et débit.";
+    if (
+      matchesAny(q, [
+        /^(salut|bonjour|bonsoir|coucou|hey|hello|hi)\b/,
+        /\bca va\b/,
+        /\bcomment (vas|allez)/,
+      ])
+    ) {
+      return "Salut ! Je t'entends très bien. Je suis la voix expérimentale d'Atlas-SI — de quoi as-tu envie de discuter ?";
     }
-    if (q.includes("api") || q.includes("infra") || q.includes("clé") || q.includes("key")) {
-      return "L'Atlas Infrastructure API est opérationnelle sur api.infra.atlas-si.com avec une interface compatible OpenAI et des Virtual Keys par application. Elle unifie notre runtime local AtlasBot-AWS et des routes externes gouvernées.";
+    if (matchesAny(q, [/entend/, /micro/, /test/])) {
+      return "Oui, je t'entends parfaitement ! Le micro fonctionne bien. Pose-moi une question ou parlons librement.";
     }
-    if (q.includes("invest") || q.includes("parten") || q.includes("contact")) {
-      return "Atlas-SI relie AtlasGlobal Tech LTD à Londres, Lisbonne et AtlasHub Brasil à Goiânia. Vous pouvez joindre la direction directement à hello@atlas-si.com pour des partenariats recherche, infrastructure ou investissement.";
+    if (matchesAny(q, [/qui es/, /tu es qui/, /c'est quoi/, /que fais/])) {
+      return "Je suis la démo vocale expérimentale du laboratoire Atlas-SI. Je sers à tester des conversations directes en temps réel avec nos modèles d'IA agentique.";
     }
-    return "Ici le Noyau Atlas-SI. Notre premier modèle local, Atlas-Omni-2B basé sur Liquid AI LFM3-Omni-2B, tourne sur notre EC2 AtlasBot-AWS avec la Phase 1 texte validée, tandis que la vision et la voix temps réel sont en cours d'évaluation.";
+    if (matchesAny(q, [/merci/, /au revoir/, /a bientot/, /bye/])) {
+      return "Avec plaisir ! Si tu veux explorer la partie technique, fais simplement défiler la page. À très vite.";
+    }
+    if (matchesAny(q, [/omni/, /qwen/, /modele/, /aws/, /api/, /labo/])) {
+      return "Côté labo, nous testons actuellement Atlas-Omni-2B en local sur notre instance AWS, et nous préparons l'évaluation d'un modèle plus grand comme Atlas-Core-35B. Tu veux creuser un point précis ?";
+    }
+    return historyCount > 0
+      ? "C'est une bonne piste. Je suis actuellement en mode démo légère, mais dès que notre clé API est reliée, on peut approfondir ce sujet ensemble. Qu'est-ce qui t'intéresse le plus ici ?"
+      : "Bien reçu ! Je t'écoute. Dis-moi ce qui t'amène sur Atlas-SI ou ce que tu aimerais tester avec moi.";
   }
 
   if (locale === "en") {
-    if (q.includes("qwen") || q.includes("35b") || q.includes("core")) {
-      return "Atlas-Core-35B is currently Proposed in our model catalogue, with the Qwen family as our primary candidate for deep reasoning and asynchronous agent workflows. Final checkpoint selection follows hardware and throughput benchmarking.";
+    if (
+      matchesAny(q, [
+        /^(hi|hello|hey|good morning|good afternoon|good evening|yo)\b/,
+        /\bhow are you\b/,
+        /\bwhats up\b/,
+      ])
+    ) {
+      return "Hey! Good to hear you. I'm the experimental voice demo of the Atlas-SI lab — what would you like to chat about?";
     }
-    if (q.includes("api") || q.includes("infra") || q.includes("key")) {
-      return "Atlas Infrastructure API runs at api.infra.atlas-si.com with an OpenAI-compatible contract and per-app Virtual Keys. It unifies our local AtlasBot-AWS runtime with governed external providers.";
+    if (matchesAny(q, [/hear me/, /mic/, /testing/, /^test\b/])) {
+      return "Yes, I can hear you loud and clear! Go ahead and ask me anything or let's just chat.";
     }
-    if (q.includes("invest") || q.includes("partner") || q.includes("contact")) {
-      return "Atlas-SI bridges AtlasGlobal Tech LTD in London, Lisbon, and AtlasHub Brasil in Goiânia. Reach leadership directly at hello@atlas-si.com for research, infrastructure, or investment conversations.";
+    if (matchesAny(q, [/who are you/, /what are you/, /what do you do/])) {
+      return "I'm the experimental conversational voice for Atlas-SI. We're testing natural, real-time voice interaction right here in the browser.";
     }
-    return "This is the Atlas-SI Core. Our first local model, Atlas-Omni-2B based on upstream Liquid AI LFM3-Omni-2B, is running on our AtlasBot-AWS EC2 with Phase 1 text passed, while vision and realtime voice gates are actively under evaluation.";
+    if (matchesAny(q, [/thank/, /bye/, /goodbye/, /see you/])) {
+      return "Anytime! Feel free to scroll down if you want to check out our lab benchmarks and infrastructure.";
+    }
+    if (matchesAny(q, [/omni/, /qwen/, /model/, /aws/, /api/, /lab/])) {
+      return "In the lab right now, we're evaluating Atlas-Omni-2B locally on AWS and lining up a larger candidate around 35B parameters. Anything specific you'd like to know?";
+    }
+    return historyCount > 0
+      ? "Interesting point! Right now I'm running in lightweight demo mode, and once connected to our live inference key I can go much deeper on that. What else are you curious about?"
+      : "Got it, I'm listening! Tell me what brought you to Atlas-SI or what you'd like to explore.";
   }
 
-  // Default PT-BR
-  if (q.includes("qwen") || q.includes("35b") || q.includes("core")) {
-    return "O Atlas-Core-35B está em estado Proposto no nosso catálogo, com a família Qwen como candidata principal para raciocínio profundo e agentes assíncronos. O checkpoint definitivo será fechado após validação de memória e throughput.";
+  // PT-BR natural & conversational
+  if (
+    matchesAny(q, [
+      /^(oi|ola|opa|e ai|eae|fala|bom dia|boa tarde|boa noite|salve|hey|hi|hello)\b/,
+      /\btudo bem\b/,
+      /\bcomo vai\b/,
+    ])
+  ) {
+    return "Oi! Tudo ótimo por aqui, prazer falar com você. Sou a voz experimental do laboratório Atlas-SI — sobre o que você quer conversar hoje?";
   }
-  if (q.includes("api") || q.includes("infra") || q.includes("chave") || q.includes("key")) {
-    return "A Atlas Infrastructure API já opera em api.infra.atlas-si.com com formato compatível com OpenAI e Virtual Keys por aplicação. Ela unifica nosso runtime local na AtlasBot-AWS e rotas externas governadas.";
+  if (matchesAny(q, [/ouve/, /ouvindo/, /escuta/, /microfone/, /^teste\b/, /testando/])) {
+    return "Sim, estou te ouvindo super bem! O microfone está funcionando direitinho. Pode falar comigo à vontade.";
   }
-  if (q.includes("invest") || q.includes("parceir") || q.includes("contato") || q.includes("goi")) {
-    return "A Atlas-SI conecta a AtlasGlobal Tech LTD em Londres, Lisboa e a AtlasHub Brasil em Goiânia. Fale diretamente com nossa liderança pelo e-mail hello@atlas-si.com para parcerias de pesquisa, infraestrutura ou investimento.";
+  if (matchesAny(q, [/quem e voce/, /o que voce e/, /o que voce faz/, /qual seu nome/, /se apresente/])) {
+    return "Sou a experiência de voz conversacional do laboratório Atlas-SI. Estou aqui pra gente conversar de forma natural enquanto testamos nossos agentes e modelos locais.";
   }
-  return "Aqui é o Núcleo Atlas-SI. Nosso primeiro modelo local, o Atlas-Omni-2B baseado no upstream Liquid AI LFM3-Omni-2B, já roda na nossa EC2 AtlasBot-AWS com a Fase 1 de texto aprovada, enquanto visão e voz streaming em tempo real estão em avaliação.";
+  if (matchesAny(q, [/obrigad/, /valeu/, /tchau/, /ate mais/, /ate logo/])) {
+    return "Por nada! Foi ótimo conversar com você. Quando quiser, é só clicar na esfera de novo ou explorar a página aqui embaixo.";
+  }
+  if (matchesAny(q, [/omni/, /lfm/, /qwen/, /35b/, /modelo/, /aws/, /api/, /laboratorio/, /projeto/])) {
+    return "No laboratório estamos testando o Atlas-Omni-2B rodando localmente na nossa AWS, e preparando os próximos testes com um modelo maior de 35 bilhões de parâmetros. Quer saber algum detalhe específico?";
+  }
+
+  return historyCount > 0
+    ? "Boa! No momento estou rodando no modo demo local para conversas rápidas, e assim que a chave da nossa API estiver ativa consigo aprofundar qualquer assunto com você. O que mais você quer testar?"
+    : "Te entendi perfeitamente! Estou por aqui pra gente bater um papo. O que você gostaria de saber ou testar comigo hoje?";
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as { message?: string; locale?: string };
+    const body = (await req.json()) as {
+      message?: string;
+      locale?: string;
+      history?: ChatTurn[];
+    };
     const message = (body.message || "").trim().slice(0, 800);
-    const locale = body.locale && SYSTEM_PROMPTS[body.locale] ? body.locale : "pt-br";
+    const locale =
+      body.locale && SYSTEM_PROMPTS[body.locale] ? body.locale : "pt-br";
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (m) =>
+              (m.role === "user" || m.role === "assistant") &&
+              typeof m.content === "string" &&
+              m.content.trim().length > 0
+          )
+          .slice(-8)
+          .map((m) => ({
+            role: m.role,
+            content: m.content.trim().slice(0, 500),
+          }))
+      : [];
 
     if (!message) {
       return NextResponse.json({ error: "Empty message" }, { status: 400 });
     }
 
     const apiKey = process.env.ATLAS_API_KEY?.trim();
-    const baseUrl = (process.env.ATLAS_API_BASE_URL?.trim() || "https://api.infra.atlas-si.com/v1").replace(/\/$/, "");
-    const model = process.env.ATLAS_VOICE_MODEL?.trim() || "atlas-lfm3-omni-2b";
+    const baseUrl = (
+      process.env.ATLAS_API_BASE_URL?.trim() ||
+      "https://api.infra.atlas-si.com/v1"
+    ).replace(/\/$/, "");
+    const model =
+      process.env.ATLAS_VOICE_MODEL?.trim() || "atlas-lfm3-omni-2b";
 
     if (apiKey) {
       const upstream = await fetch(`${baseUrl}/chat/completions`, {
@@ -73,10 +171,11 @@ export async function POST(req: NextRequest) {
         },
         body: JSON.stringify({
           model,
-          temperature: 0.4,
-          max_tokens: 220,
+          temperature: 0.7,
+          max_tokens: 140,
           messages: [
             { role: "system", content: SYSTEM_PROMPTS[locale] },
+            ...history,
             { role: "user", content: message },
           ],
         }),
@@ -99,15 +198,14 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({
-      reply: buildPreviewReply(message, locale),
+      reply: buildConversationalFallback(message, locale, history.length),
       mode: "preview",
-      model: "atlas-lfm3-omni-2b (lab-preview)",
+      model: "conversational-demo",
     });
   } catch {
     return NextResponse.json(
       {
-        reply:
-          "Atlas-SI Core online in fallback mode. Local model Atlas-Omni-2B is active in isolated evaluation on AtlasBot-AWS.",
+        reply: "Oi! Estou por aqui. Tive uma pequena oscilação agora, mas pode falar comigo de novo.",
         mode: "preview",
         model: "fallback",
       },
