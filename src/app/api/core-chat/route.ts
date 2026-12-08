@@ -26,6 +26,11 @@ Absolute rules:
 - NEVER give corporate introductions or recite lists of products, labs, or projects.`,
 };
 
+interface AttemptResult {
+  reply: string | null;
+  status: number | string;
+}
+
 async function callOpenAICompat(
   url: string,
   apiKey: string,
@@ -33,7 +38,7 @@ async function callOpenAICompat(
   systemPrompt: string,
   history: ChatTurn[],
   message: string
-): Promise<string | null> {
+): Promise<AttemptResult> {
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -43,7 +48,7 @@ async function callOpenAICompat(
     body: JSON.stringify({
       model,
       temperature: 0.85,
-      max_tokens: 120,
+      max_tokens: 140,
       messages: [
         { role: "system", content: systemPrompt },
         ...history,
@@ -52,20 +57,22 @@ async function callOpenAICompat(
     }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!res.ok) return null;
+  if (!res.ok) return { reply: null, status: res.status };
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
-  return data.choices?.[0]?.message?.content?.trim() || null;
+  const reply = data.choices?.[0]?.message?.content?.trim() || null;
+  return { reply, status: reply ? 200 : "empty" };
 }
 
-async function callGemini(
+async function callGeminiModel(
   apiKey: string,
+  model: string,
+  disableThinking: boolean,
   systemPrompt: string,
   history: ChatTurn[],
   message: string
-): Promise<string | null> {
-  const model = process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-2.5-flash";
+): Promise<AttemptResult> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const contents = [
@@ -76,32 +83,37 @@ async function callGemini(
     { role: "user", parts: [{ text: message }] },
   ];
 
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.85,
+    maxOutputTokens: 220,
+  };
+  if (disableThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      system_instruction: { parts: [{ text: systemPrompt }] },
+      systemInstruction: { parts: [{ text: systemPrompt }] },
       contents,
-      generationConfig: {
-        temperature: 0.85,
-        maxOutputTokens: 140,
-      },
+      generationConfig,
     }),
     signal: AbortSignal.timeout(12000),
   });
 
-  if (!res.ok) return null;
+  if (!res.ok) return { reply: null, status: res.status };
   const data = (await res.json()) as {
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
     }>;
   };
-  return (
+  const reply =
     data.candidates?.[0]?.content?.parts
       ?.map((p) => p.text || "")
       .join(" ")
-      .trim() || null
-  );
+      .trim() || null;
+  return { reply, status: reply ? 200 : "empty" };
 }
 
 export async function POST(req: NextRequest) {
@@ -134,16 +146,20 @@ export async function POST(req: NextRequest) {
     }
 
     const systemPrompt = SYSTEM_PROMPTS[locale];
-    const groqKey = process.env.GROQ_API_KEY?.trim();
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    const xaiKey = process.env.XAI_API_KEY?.trim();
-    const atlasKey = process.env.ATLAS_API_KEY?.trim();
+    const groqRaw = process.env.GROQ_API_KEY?.trim() || "";
+    const geminiKey = process.env.GEMINI_API_KEY?.trim() || "";
+    const xaiRaw = process.env.XAI_API_KEY?.trim() || "";
+    const atlasKey = process.env.ATLAS_API_KEY?.trim() || "";
     const atlasBase = (
       process.env.ATLAS_API_BASE_URL?.trim() ||
       "https://api.infra.atlas-si.com/v1"
     ).replace(/\/$/, "");
     const atlasModel =
       process.env.ATLAS_VOICE_MODEL?.trim() || "atlas-lfm3-omni-2b";
+
+    // Auto-detect if an xAI Grok key (xai-...) was placed in GROQ_API_KEY
+    const groqKey = groqRaw && !groqRaw.startsWith("xai-") ? groqRaw : "";
+    const xaiKey = xaiRaw || (groqRaw.startsWith("xai-") ? groqRaw : "");
 
     const hasAnyKey = Boolean(groqKey || geminiKey || xaiKey || atlasKey);
 
@@ -157,12 +173,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const attempts: Array<{ tier: string; run: () => Promise<string | null> }> =
+    const attempts: Array<{ tier: string; run: () => Promise<AttemptResult> }> =
       [];
 
     if (groqKey) {
       attempts.push({
-        tier: "fast-1",
+        tier: "fast-groq",
         run: () =>
           callOpenAICompat(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -177,14 +193,34 @@ export async function POST(req: NextRequest) {
 
     if (geminiKey) {
       attempts.push({
-        tier: "fast-2",
-        run: () => callGemini(geminiKey, systemPrompt, history, message),
+        tier: "fast-gem25",
+        run: () =>
+          callGeminiModel(
+            geminiKey,
+            process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-2.5-flash",
+            true,
+            systemPrompt,
+            history,
+            message
+          ),
+      });
+      attempts.push({
+        tier: "fast-gem20",
+        run: () =>
+          callGeminiModel(
+            geminiKey,
+            "gemini-2.0-flash",
+            false,
+            systemPrompt,
+            history,
+            message
+          ),
       });
     }
 
     if (xaiKey) {
       attempts.push({
-        tier: "fast-3",
+        tier: "fast-xai",
         run: () =>
           callOpenAICompat(
             "https://api.x.ai/v1/chat/completions",
@@ -213,13 +249,16 @@ export async function POST(req: NextRequest) {
     }
 
     const startedAt = Date.now();
+    const trace: string[] = [];
+
     for (const attempt of attempts) {
       try {
-        const reply = await attempt.run();
-        if (reply) {
+        const res = await attempt.run();
+        trace.push(`${attempt.tier}:${res.status}`);
+        if (res.reply) {
           return NextResponse.json(
             {
-              reply,
+              reply: res.reply,
               mode: "live",
               model: "Atlas-Omni-Experimental",
               latencyMs: Date.now() - startedAt,
@@ -227,12 +266,13 @@ export async function POST(req: NextRequest) {
             {
               headers: {
                 "X-Atlas-Route": attempt.tier,
+                "X-Atlas-Trace": trace.join(","),
               },
             }
           );
         }
       } catch {
-        // Try next configured route cleanly
+        trace.push(`${attempt.tier}:err`);
       }
     }
 
@@ -242,7 +282,12 @@ export async function POST(req: NextRequest) {
         mode: "degraded",
         latencyMs: Date.now() - startedAt,
       },
-      { status: 502 }
+      {
+        status: 502,
+        headers: {
+          "X-Atlas-Trace": trace.join(","),
+        },
+      }
     );
   } catch (err) {
     return NextResponse.json(
