@@ -25,7 +25,7 @@ const CODE_SNIPPETS: Record<"curl" | "python" | "ts", string> = {
   -H "Authorization: Bearer $ATLAS_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "atlas-lfm3-omni-2b",
+    "model": "atlas-omni-experimental",
     "messages": [
       {"role": "user", "content": "Responde apenas: ATLAS_API_OK"}
     ]
@@ -39,7 +39,7 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="atlas-lfm3-omni-2b",
+    model="atlas-omni-experimental",
     messages=[{"role": "user", "content": "Olá, Atlas-SI!"}],
 )
 print(response.choices[0].message.content)`,
@@ -51,7 +51,7 @@ const client = new OpenAI({
 });
 
 const response = await client.chat.completions.create({
-  model: "atlas-lfm3-omni-2b",
+  model: "atlas-omni-experimental",
   messages: [{ role: "user", content: "Hello Atlas-SI!" }],
 });
 console.log(response.choices[0].message.content);`,
@@ -96,7 +96,7 @@ export function TechnicalSections({ dict }: TechnicalSectionsProps) {
                 {dict.models.omniTag}
               </span>
               <span className="font-mono text-xs text-zinc-500">
-                rev: d508b88f...
+                track: omni-exp-v1
               </span>
             </div>
 

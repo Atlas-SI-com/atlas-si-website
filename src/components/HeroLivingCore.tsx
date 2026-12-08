@@ -97,7 +97,6 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   const [audioLevel, setAudioLevel] = useState(0);
   const [pulseSeq, setPulseSeq] = useState(0);
   const [apiMode, setApiMode] = useState<"live" | "degraded" | "preview">("preview");
-  const [ramLabel, setRamLabel] = useState("1.53 GiB");
   const [inputText, setInputText] = useState("");
   const [transcript, setTranscript] = useState("");
   const [replyText, setReplyText] = useState("");
@@ -136,11 +135,8 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
           mode?: "live" | "degraded" | "preview";
-          models?: Array<{ observedRamGib?: number }>;
         };
         if (data.mode) setApiMode(data.mode);
-        const ram = data.models?.[0]?.observedRamGib;
-        if (typeof ram === "number") setRamLabel(`${ram.toFixed(2)} GiB`);
         setPulseSeq((n) => n + 1);
       } catch {
         // silent fallback
@@ -621,7 +617,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         <span className="inline-flex h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee]" />
         <span>{dict.hero.nodeTelemetryLabel}</span>
         <span className="text-white/25">·</span>
-        <span className="text-cyan-300">ATLAS-OMNI-2B ({ramLabel})</span>
+        <span className="text-cyan-300">ATLAS-OMNI-EXPERIMENTAL</span>
         <span className="text-white/25">·</span>
         <span
           className={`rounded px-1.5 py-0.5 text-[10px] tracking-[0.12em] ${
