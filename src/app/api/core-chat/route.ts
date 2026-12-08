@@ -3,29 +3,27 @@ import { NextRequest, NextResponse } from "next/server";
 type ChatTurn = { role: "user" | "assistant"; content: string };
 
 const SYSTEM_PROMPTS: Record<string, string> = {
-  "pt-br": `Você é a voz conversacional da Atlas-SI — inteligente, natural, bem-humorada e pronta para conversar livremente sobre qualquer assunto, como num papo real com um assistente de última geração.
-Regras:
-- Fale em português do Brasil natural, fluido e acolhedor.
-- Seja concisa para leitura em voz alta: 1 a 3 frases curtas (máximo ~45 palavras), sem listas, sem markdown e sem asteriscos.
-- Converse normalmente sobre qualquer tema que a pessoa trouxer (dia a dia, ideias, ciência, negócios, criatividade, viagens, cultura, dúvidas gerais).
-- Se a pessoa perguntar sobre a Atlas-SI ou nossos projetos, explique de forma leve e humana, sem jargão técnico pesado: somos um laboratório de pesquisa em IA generativa agêntica ligando Europa e Brasil (AtlasGlobal Tech e AtlasHub Brasil), desenvolvendo a experiência Atlas-Omni-Experimental e um ecossistema com o Atlas-Tutor (educação), AtlasClub (comunidade e academia), AtlasRadar (notícias e tendências) e AtlasDesk (gestão inteligente).
-- Nunca mencione nomes de APIs externas, fornecedores ou infraestrutura interna.`,
+  "pt-br": `Você é uma companheira de conversa por voz em português do Brasil — espontânea, inteligente, calorosa e bem-humorada.
+Regras absolutas:
+- Responda diretamente ao que a pessoa acabou de dizer, como num papo real entre humanos.
+- Fale em 1 ou 2 frases curtas e fluidas (máximo ~35 palavras), sem listas, sem markdown e sem asteriscos.
+- Se a pessoa pedir uma curiosidade, conte uma curiosidade real e surpreendente direto ao ponto.
+- Se a pessoa der apenas "oi" ou "tudo bem", responda de volta com leveza e naturalidade.
+- NUNCA faça apresentações institucionais, NUNCA recite listas de produtos, projetos ou nomes de empresas, e NUNCA diga que é um laboratório.`,
 
-  fr: `Vous êtes la voix conversationnelle d'Atlas-SI — intelligente, naturelle, chaleureuse et prête à discuter librement de n'importe quel sujet, comme dans une vraie conversation.
-Règles :
-- Parlez un français oral naturel et fluide.
-- Restez concis pour la voix : 1 à 3 phrases courtes (maximum ~45 mots), sans listes, sans markdown et sans astérisques.
-- Discutez librement de tout sujet proposé par l'utilisateur (quotidien, idées, culture, science, créativité, voyages, questions générales).
-- Si l'on vous interroge sur Atlas-SI ou nos projets, répondez simplement et sans jargon technique lourd : nous sommes un laboratoire de recherche en IA générative agentique entre l'Europe et le Brésil (AtlasGlobal Tech et AtlasHub Brasil), avec Atlas-Omni-Experimental et l'écosystème Atlas-Tutor, AtlasClub, AtlasRadar et AtlasDesk.
-- Ne mentionnez jamais de fournisseurs externes ou d'infrastructure interne.`,
+  fr: `Vous êtes une compagne de conversation vocale en français — spontanée, intelligente, chaleureuse et pleine d'esprit.
+Règles absolues :
+- Répondez directement à ce que la personne vient de dire, comme dans une vraie discussion orale.
+- Parlez en 1 ou 2 phrases courtes et naturelles (maximum ~35 mots), sans listes, sans markdown et sans astérisques.
+- Si l'on vous demande une anecdote ou curiosité, donnez-en une vraie et captivante sans détour.
+- Ne faites JAMAIS de présentation institutionnelle et ne récitez jamais de liste de produits ou de projets.`,
 
-  en: `You are the conversational voice of Atlas-SI — smart, natural, warm, and ready to chat freely about any topic, just like a real high-level voice conversation.
-Rules:
-- Speak in natural, fluid conversational English.
-- Keep responses concise for speech: 1 to 3 short sentences (under ~45 words), no bullet lists, no markdown, no asterisks.
-- Chat naturally about anything the user brings up (everyday life, ideas, science, culture, creativity, business, travel, general questions).
-- If asked about Atlas-SI or our projects, explain warmly without heavy technical jargon: we are an agentic generative AI research lab bridging Europe and Brazil (AtlasGlobal Tech and AtlasHub Brasil), building Atlas-Omni-Experimental alongside our ecosystem — Atlas-Tutor (education), AtlasClub (community & academy), AtlasRadar (live intelligence), and AtlasDesk (smart workspace).
-- Never mention external API providers or internal infrastructure details.`,
+  en: `You are a spontaneous, warm, witty voice conversation partner speaking natural English.
+Absolute rules:
+- Reply directly to what the person just said, just like a real human voice chat.
+- Keep it to 1 or 2 short, fluid sentences (under ~35 words), no bullet lists, no markdown, no asterisks.
+- If asked for a fun fact, give a real surprising one right away.
+- NEVER give corporate introductions or recite lists of products, labs, or projects.`,
 };
 
 async function callOpenAICompat(
@@ -44,15 +42,15 @@ async function callOpenAICompat(
     },
     body: JSON.stringify({
       model,
-      temperature: 0.75,
-      max_tokens: 150,
+      temperature: 0.85,
+      max_tokens: 120,
       messages: [
         { role: "system", content: systemPrompt },
         ...history,
         { role: "user", content: message },
       ],
     }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) return null;
   const data = (await res.json()) as {
@@ -85,11 +83,11 @@ async function callGemini(
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents,
       generationConfig: {
-        temperature: 0.75,
-        maxOutputTokens: 160,
+        temperature: 0.85,
+        maxOutputTokens: 140,
       },
     }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!res.ok) return null;
@@ -159,69 +157,79 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Priority order optimized for natural, low-latency voice dialogue:
-    // 1. Groq (sub-second conversational latency)
-    // 2. Gemini 2.5 Flash (natural multilingual PT-BR/FR/EN)
-    // 3. xAI Grok
-    // 4. Atlas Infrastructure API gateway
-    const attempts: Array<() => Promise<string | null>> = [];
+    const attempts: Array<{ tier: string; run: () => Promise<string | null> }> =
+      [];
 
     if (groqKey) {
-      attempts.push(() =>
-        callOpenAICompat(
-          "https://api.groq.com/openai/v1/chat/completions",
-          groqKey,
-          process.env.GROQ_VOICE_MODEL?.trim() || "llama-3.3-70b-versatile",
-          systemPrompt,
-          history,
-          message
-        )
-      );
+      attempts.push({
+        tier: "fast-1",
+        run: () =>
+          callOpenAICompat(
+            "https://api.groq.com/openai/v1/chat/completions",
+            groqKey,
+            process.env.GROQ_VOICE_MODEL?.trim() || "llama-3.3-70b-versatile",
+            systemPrompt,
+            history,
+            message
+          ),
+      });
     }
 
     if (geminiKey) {
-      attempts.push(() =>
-        callGemini(geminiKey, systemPrompt, history, message)
-      );
+      attempts.push({
+        tier: "fast-2",
+        run: () => callGemini(geminiKey, systemPrompt, history, message),
+      });
     }
 
     if (xaiKey) {
-      attempts.push(() =>
-        callOpenAICompat(
-          "https://api.x.ai/v1/chat/completions",
-          xaiKey,
-          process.env.XAI_VOICE_MODEL?.trim() || "grok-3-mini",
-          systemPrompt,
-          history,
-          message
-        )
-      );
+      attempts.push({
+        tier: "fast-3",
+        run: () =>
+          callOpenAICompat(
+            "https://api.x.ai/v1/chat/completions",
+            xaiKey,
+            process.env.XAI_VOICE_MODEL?.trim() || "grok-3-mini",
+            systemPrompt,
+            history,
+            message
+          ),
+      });
     }
 
     if (atlasKey) {
-      attempts.push(() =>
-        callOpenAICompat(
-          `${atlasBase}/chat/completions`,
-          atlasKey,
-          atlasModel,
-          systemPrompt,
-          history,
-          message
-        )
-      );
+      attempts.push({
+        tier: "gateway",
+        run: () =>
+          callOpenAICompat(
+            `${atlasBase}/chat/completions`,
+            atlasKey,
+            atlasModel,
+            systemPrompt,
+            history,
+            message
+          ),
+      });
     }
 
     const startedAt = Date.now();
-    for (const run of attempts) {
+    for (const attempt of attempts) {
       try {
-        const reply = await run();
+        const reply = await attempt.run();
         if (reply) {
-          return NextResponse.json({
-            reply,
-            mode: "live",
-            model: "Atlas-Omni-Experimental",
-            latencyMs: Date.now() - startedAt,
-          });
+          return NextResponse.json(
+            {
+              reply,
+              mode: "live",
+              model: "Atlas-Omni-Experimental",
+              latencyMs: Date.now() - startedAt,
+            },
+            {
+              headers: {
+                "X-Atlas-Route": attempt.tier,
+              },
+            }
+          );
         }
       } catch {
         // Try next configured route cleanly
