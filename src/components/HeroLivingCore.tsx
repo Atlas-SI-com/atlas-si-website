@@ -119,6 +119,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const playbackMeterRafRef = useRef<number>(0);
   const fallbackTimerRef = useRef<number>(0);
+  const playbackGenRef = useRef<number>(0);
 
   const copy = MIC_STATUS_COPY[locale];
 
@@ -182,6 +183,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
   }, []);
 
   const stopPlayback = useCallback(() => {
+    playbackGenRef.current += 1;
     if (playbackMeterRafRef.current) {
       window.cancelAnimationFrame(playbackMeterRafRef.current);
       playbackMeterRafRef.current = 0;
@@ -191,13 +193,19 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
       fallbackTimerRef.current = 0;
     }
     if (playbackAudioRef.current) {
+      const audio = playbackAudioRef.current;
+      playbackAudioRef.current = null;
+      // CRITICAL: detach handlers BEFORE pausing/clearing src so onerror never double-fires fallback TTS
+      audio.onplay = null;
+      audio.onended = null;
+      audio.onerror = null;
       try {
-        playbackAudioRef.current.pause();
-        playbackAudioRef.current.src = "";
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
       } catch {
         // noop
       }
-      playbackAudioRef.current = null;
     }
     if (playbackUrlRef.current) {
       URL.revokeObjectURL(playbackUrlRef.current);
@@ -295,10 +303,13 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
     [locale, onAfterReplyFinished]
   );
 
-  // Primary Neural Voice Playback with real AudioContext spectrum driving the Orb
+  // Primary Neural Voice Playback with real AudioContext spectrum driving the Atlas-A Core
   const speakNeuralResponse = useCallback(
     async (text: string) => {
       stopPlayback();
+      const myGen = playbackGenRef.current;
+      let startedPlaying = false;
+
       try {
         const res = await fetch("/api/core-tts", {
           method: "POST",
@@ -306,12 +317,16 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
           body: JSON.stringify({ text, locale }),
         });
 
+        if (myGen !== playbackGenRef.current) return;
+
         if (!res.ok) {
           speakBrowserFallback(text);
           return;
         }
 
         const blob = await res.blob();
+        if (myGen !== playbackGenRef.current) return;
+
         const url = URL.createObjectURL(blob);
         playbackUrlRef.current = url;
 
@@ -319,7 +334,7 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
         audio.preload = "auto";
         playbackAudioRef.current = audio;
 
-        // Wire real audio frequency analyser so the sphere pulses with actual speech energy
+        // Wire real audio frequency analyser so the Atlas-A particles pulse with actual speech energy
         try {
           const ctx = new AudioContext();
           playbackCtxRef.current = ctx;
@@ -335,11 +350,14 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
 
           const dataArr = new Uint8Array(analyser.frequencyBinCount);
           const tick = () => {
-            if (!playbackAudioRef.current || playbackAudioRef.current.paused) {
+            if (
+              myGen !== playbackGenRef.current ||
+              !playbackAudioRef.current ||
+              playbackAudioRef.current.paused
+            ) {
               return;
             }
             analyser.getByteFrequencyData(dataArr);
-            // Focus on human speech frequency band (bins 2..48)
             let sum = 0;
             const end = Math.min(48, dataArr.length);
             for (let i = 2; i < end; i++) sum += dataArr[i];
@@ -349,29 +367,45 @@ export function HeroLivingCore({ locale, dict }: HeroLivingCoreProps) {
           };
 
           audio.onplay = () => {
+            if (myGen !== playbackGenRef.current) return;
+            startedPlaying = true;
             setVoiceState("speaking");
             playbackMeterRafRef.current = window.requestAnimationFrame(tick);
           };
         } catch {
           audio.onplay = () => {
+            if (myGen !== playbackGenRef.current) return;
+            startedPlaying = true;
             setVoiceState("speaking");
           };
         }
 
         const handleDone = () => {
+          if (myGen !== playbackGenRef.current) return;
           stopPlayback();
           onAfterReplyFinished();
         };
 
         audio.onended = handleDone;
         audio.onerror = () => {
+          if (myGen !== playbackGenRef.current) return;
           stopPlayback();
-          speakBrowserFallback(text);
+          // Never repeat via browser TTS if neural audio already played!
+          if (!startedPlaying) {
+            speakBrowserFallback(text);
+          } else {
+            onAfterReplyFinished();
+          }
         };
 
         await audio.play();
       } catch {
-        speakBrowserFallback(text);
+        if (myGen !== playbackGenRef.current) return;
+        if (!startedPlaying) {
+          speakBrowserFallback(text);
+        } else {
+          onAfterReplyFinished();
+        }
       }
     },
     [locale, onAfterReplyFinished, speakBrowserFallback, stopPlayback]

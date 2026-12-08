@@ -45,10 +45,10 @@ export function TubesBackground() {
 
         instance = mod.default(canvas, {
           tubes: {
-            colors: ["#00e5ff", "#6366f1", "#c026d3"],
+            colors: ["#1ec8ff", "#1677ff", "#dbeafe"],
             lights: {
-              intensity: 225,
-              colors: ["#00f5ff", "#818cf8", "#e879f9", "#f59e0b"],
+              intensity: 220,
+              colors: ["#00e5ff", "#1d4ed8", "#ffffff", "#38bdf8"],
             },
           },
         });
