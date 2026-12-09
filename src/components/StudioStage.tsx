@@ -10,6 +10,7 @@ import {
   Play,
   SlidersHorizontal,
   Square,
+  Video,
   X,
 } from "lucide-react";
 import { TubesBackground } from "./TubesBackground";
@@ -139,6 +140,8 @@ export function StudioStage({
   const delayTimerRef = useRef<number>(0);
   const timelineTimersRef = useRef<number[]>([]);
   const timelineSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const captureStreamRef = useRef<MediaStream | null>(null);
   const genRef = useRef<number>(0);
 
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -164,6 +167,19 @@ export function StudioStage({
       }
     }
     timelineSourcesRef.current = [];
+
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        // noop
+      }
+    }
+    recorderRef.current = null;
+    if (captureStreamRef.current) {
+      captureStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      captureStreamRef.current = null;
+    }
 
     if (rafRef.current) {
       window.cancelAnimationFrame(rafRef.current);
@@ -367,100 +383,163 @@ export function StudioStage({
     }
   }, [locale, stopPlayback, timelineText]);
 
-  // Run the full 50s choreographed timeline with zero text on screen!
-  const playPreparedTimeline = useCallback(async () => {
-    if (preparedCues.length === 0) return;
-    stopMic();
-    stopPlayback();
-    setDrawerOpen(false);
-    setTimelinePlaying(true);
+  // Run the full 50s choreographed timeline with zero text on screen (optionally recording Tab Video + Clean Audio to MP4/WebM!)
+  const playPreparedTimeline = useCallback(
+    async (recordVideo = false) => {
+      if (preparedCues.length === 0) return;
+      stopMic();
+      stopPlayback();
 
-    const myGen = genRef.current;
+      let tabStream: MediaStream | null = null;
+      if (recordVideo) {
+        try {
+          tabStream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: 60 },
+            audio: false,
+            preferCurrentTab: true,
+          } as DisplayMediaStreamOptions);
+          captureStreamRef.current = tabStream;
+        } catch {
+          return; // User cancelled tab capture prompt
+        }
+      }
 
-    const startNow = async () => {
-      if (myGen !== genRef.current) return;
-      const ctx = new AudioContext();
-      audioCtxRef.current = ctx;
-      if (ctx.state === "suspended") await ctx.resume();
+      setDrawerOpen(false);
+      setTimelinePlaying(true);
 
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.72;
-      analyser.connect(ctx.destination);
+      const myGen = genRef.current;
 
-      const dataArr = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (myGen !== genRef.current || !audioCtxRef.current) return;
-        analyser.getByteFrequencyData(dataArr);
-        let sum = 0;
-        const end = Math.min(48, dataArr.length);
-        for (let i = 2; i < end; i++) sum += dataArr[i];
-        const level = Math.min(1, sum / ((end - 2) * 140));
-        setAudioLevel(level);
-        setVoiceState(level > 0.04 ? "speaking" : "idle");
+      const startNow = async () => {
+        if (myGen !== genRef.current) return;
+        const ctx = new AudioContext();
+        audioCtxRef.current = ctx;
+        if (ctx.state === "suspended") await ctx.resume();
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.72;
+        analyser.connect(ctx.destination);
+
+        // If recording video, also route clean WebAudio master directly into MediaRecorder!
+        let recDest: MediaStreamAudioDestinationNode | null = null;
+        if (recordVideo && tabStream) {
+          recDest = ctx.createMediaStreamDestination();
+          analyser.connect(recDest);
+
+          const combined = new MediaStream([
+            ...tabStream.getVideoTracks(),
+            ...recDest.stream.getAudioTracks(),
+          ]);
+
+          const mimeCandidates = [
+            "video/mp4;codecs=avc1,mp4a.40.2",
+            "video/mp4",
+            "video/webm;codecs=vp9,opus",
+            "video/webm",
+          ];
+          const chosenMime =
+            mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+          const ext = chosenMime.includes("mp4") ? "mp4" : "webm";
+
+          const rec = new MediaRecorder(
+            combined,
+            chosenMime
+              ? { mimeType: chosenMime, videoBitsPerSecond: 14_000_000 }
+              : { videoBitsPerSecond: 14_000_000 }
+          );
+          const chunks: BlobPart[] = [];
+          rec.ondataavailable = (ev) => {
+            if (ev.data.size > 0) chunks.push(ev.data);
+          };
+          rec.onstop = () => {
+            const blob = new Blob(chunks, {
+              type: chosenMime || "video/webm",
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `atlas-omni-studio-${ratio}-${Date.now()}.${ext}`;
+            a.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 6000);
+          };
+          recorderRef.current = rec;
+          rec.start(250);
+        }
+
+        const dataArr = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (myGen !== genRef.current || !audioCtxRef.current) return;
+          analyser.getByteFrequencyData(dataArr);
+          let sum = 0;
+          const end = Math.min(48, dataArr.length);
+          for (let i = 2; i < end; i++) sum += dataArr[i];
+          const level = Math.min(1, sum / ((end - 2) * 140));
+          setAudioLevel(level);
+          setVoiceState(level > 0.04 ? "speaking" : "idle");
+          rafRef.current = window.requestAnimationFrame(tick);
+        };
         rafRef.current = window.requestAnimationFrame(tick);
-      };
-      rafRef.current = window.requestAnimationFrame(tick);
 
-      // Visual scale choreography matching the 50s storyboard:
-      // 0–3s: silence & dark stage (Atlas-A fades in smoothly at 2.8s)
-      // 3–18s: Part 1 normal presence
-      // 18–30s: Part 2 larger suspended center presence
-      // 30–50s: Part 3 full-screen immersive expansion
-      const firstCueTime = preparedCues[0]?.scheduledAtSec ?? 3;
-      if (firstCueTime >= 2.5) {
-        setCoreVisualPhase("hidden");
+        // Visual scale choreography matching the 50s storyboard:
+        const firstCueTime = preparedCues[0]?.scheduledAtSec ?? 3;
+        if (firstCueTime >= 2.5) {
+          setCoreVisualPhase("hidden");
+          timelineTimersRef.current.push(
+            window.setTimeout(() => {
+              if (myGen === genRef.current) setCoreVisualPhase("part1");
+            }, Math.max(0, (firstCueTime - 0.35) * 1000))
+          );
+        } else {
+          setCoreVisualPhase("part1");
+        }
+
         timelineTimersRef.current.push(
           window.setTimeout(() => {
-            if (myGen === genRef.current) setCoreVisualPhase("part1");
-          }, Math.max(0, (firstCueTime - 0.35) * 1000))
+            if (myGen === genRef.current) setCoreVisualPhase("part2");
+          }, 18000)
+        );
+        timelineTimersRef.current.push(
+          window.setTimeout(() => {
+            if (myGen === genRef.current) setCoreVisualPhase("part3");
+          }, 30000)
+        );
+
+        const baseTime = ctx.currentTime + 0.08;
+        let lastEndSec = 50;
+
+        for (const cue of preparedCues) {
+          if (myGen !== genRef.current) return;
+          const decoded = await ctx.decodeAudioData(cue.audioBytes.slice(0));
+          const src = ctx.createBufferSource();
+          src.buffer = decoded;
+          src.connect(analyser);
+          src.start(baseTime + cue.scheduledAtSec);
+          timelineSourcesRef.current.push(src);
+          lastEndSec = Math.max(
+            lastEndSec,
+            cue.scheduledAtSec + cue.durationSec + 2
+          );
+        }
+
+        timelineTimersRef.current.push(
+          window.setTimeout(() => {
+            if (myGen === genRef.current) stopPlayback();
+          }, Math.ceil(lastEndSec * 1000))
+        );
+      };
+
+      const waitBeforeStart = recordVideo ? Math.max(delaySec, 1) : delaySec;
+      if (waitBeforeStart > 0) {
+        delayTimerRef.current = window.setTimeout(
+          () => void startNow(),
+          waitBeforeStart * 1000
         );
       } else {
-        setCoreVisualPhase("part1");
+        await startNow();
       }
-
-      timelineTimersRef.current.push(
-        window.setTimeout(() => {
-          if (myGen === genRef.current) setCoreVisualPhase("part2");
-        }, 18000)
-      );
-      timelineTimersRef.current.push(
-        window.setTimeout(() => {
-          if (myGen === genRef.current) setCoreVisualPhase("part3");
-        }, 30000)
-      );
-
-      // Decode & schedule every clip accurately on WebAudio hardware clock
-      const baseTime = ctx.currentTime + 0.08;
-      let lastEndSec = 50;
-
-      for (const cue of preparedCues) {
-        if (myGen !== genRef.current) return;
-        const decoded = await ctx.decodeAudioData(cue.audioBytes.slice(0));
-        const src = ctx.createBufferSource();
-        src.buffer = decoded;
-        src.connect(analyser);
-        src.start(baseTime + cue.scheduledAtSec);
-        timelineSourcesRef.current.push(src);
-        lastEndSec = Math.max(lastEndSec, cue.scheduledAtSec + cue.durationSec + 2);
-      }
-
-      timelineTimersRef.current.push(
-        window.setTimeout(() => {
-          if (myGen === genRef.current) stopPlayback();
-        }, Math.ceil(lastEndSec * 1000))
-      );
-    };
-
-    if (delaySec > 0) {
-      delayTimerRef.current = window.setTimeout(
-        () => void startNow(),
-        delaySec * 1000
-      );
-    } else {
-      await startNow();
-    }
-  }, [delaySec, preparedCues, stopMic, stopPlayback]);
+    },
+    [delaySec, preparedCues, ratio, stopMic, stopPlayback]
+  );
 
   // Export the complete 50s synchronized narration track as a single master WAV file!
   const exportMasterWav = useCallback(async () => {
@@ -817,11 +896,20 @@ export function StudioStage({
 
                     <button
                       type="button"
-                      onClick={() => void playPreparedTimeline()}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-5 py-2 text-xs font-semibold text-black shadow-[0_0_24px_rgba(30,200,255,0.45)] hover:bg-sky-100"
+                      onClick={() => void playPreparedTimeline(false)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      <span>2. Executar 50s (tela limpa)</span>
+                      <span>Testar 50s</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void playPreparedTimeline(true)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-5 py-2 text-xs font-semibold text-black shadow-[0_0_24px_rgba(30,200,255,0.45)] hover:bg-sky-100"
+                    >
+                      <Video className="h-3.5 w-3.5" />
+                      <span>2. Gravar Vídeo + Áudio (50s)</span>
                     </button>
                   </>
                 )}
