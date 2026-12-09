@@ -45,10 +45,14 @@ interface AudioChunkResult {
 async function synthesizeWithGeminiTTS(
   apiKey: string,
   text: string,
-  locale: string
+  locale: string,
+  customStyle?: string
 ): Promise<AudioChunkResult | null> {
   const cfg = GEMINI_VOICE_CONFIG[locale] || GEMINI_VOICE_CONFIG["pt-br"];
   const model = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-tts";
+  const finalStyle = customStyle?.trim()
+    ? `${cfg.style}; ${customStyle.trim()}`
+    : cfg.style;
 
   const res = await fetch(
     "https://generativelanguage.googleapis.com/v1beta/interactions",
@@ -70,7 +74,7 @@ async function synthesizeWithGeminiTTS(
                 annotations: [
                   {
                     type: "speech_metadata",
-                    style: cfg.style,
+                    style: finalStyle,
                   },
                 ],
               },
@@ -161,10 +165,16 @@ async function synthesizeWithEdgeTTS(
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as { text?: string; locale?: string };
+    const body = (await req.json()) as {
+      text?: string;
+      locale?: string;
+      style?: string;
+    };
     const text = sanitizeForSpeech(body.text || "");
     const locale =
       body.locale && EDGE_FALLBACK_VOICES[body.locale] ? body.locale : "pt-br";
+    const customStyle =
+      typeof body.style === "string" ? body.style.slice(0, 220) : undefined;
 
     if (!text) {
       return NextResponse.json({ error: "Empty text" }, { status: 400 });
@@ -174,7 +184,12 @@ export async function POST(req: NextRequest) {
     const geminiKey = process.env.GEMINI_API_KEY?.trim();
     if (geminiKey) {
       try {
-        const result = await synthesizeWithGeminiTTS(geminiKey, text, locale);
+        const result = await synthesizeWithGeminiTTS(
+          geminiKey,
+          text,
+          locale,
+          customStyle
+        );
         if (result) {
           return new NextResponse(new Uint8Array(result.buffer), {
             status: 200,
